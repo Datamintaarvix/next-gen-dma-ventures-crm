@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/lib/auth/auth-context";
 import { LeadRecord } from "@/lib/validations/lead";
 import { COURSE_CATEGORIES, COURSE_CATALOGUE_BY_CATEGORY } from "@/lib/courses";
 import { Badge } from "@/components/ui/badge";
@@ -8,9 +10,11 @@ import { Button } from "@/components/ui/button";
 import { LeadModal } from "@/components/leads/lead-modal";
 import { LeadViewModal } from "@/components/leads/lead-view-modal";
 import { DeleteConfirmDialog } from "@/components/leads/delete-confirm-dialog";
+import { BulkImportModal } from "@/components/leads/bulk-import-modal";
 import {
   Search,
   Plus,
+  Upload,
   ChevronDown,
   ArrowUpDown,
   ArrowUp,
@@ -36,6 +40,10 @@ type SortField =
 type SortOrder = "asc" | "desc";
 
 export default function LeadsPage() {
+  const router = useRouter();
+  const { hasPermission } = useAuth();
+  const canCreateLead = hasPermission("leads", "create");
+
   const [leads, setLeads] = useState<LeadRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -56,6 +64,7 @@ export default function LeadsPage() {
 
   // Modals state
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [selectedLeadForEdit, setSelectedLeadForEdit] = useState<LeadRecord | null>(null);
   const [selectedLeadForView, setSelectedLeadForView] = useState<LeadRecord | null>(null);
   const [selectedLeadForDelete, setSelectedLeadForDelete] = useState<LeadRecord | null>(null);
@@ -210,6 +219,18 @@ export default function LeadsPage() {
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
             <span className="hidden sm:inline">Refresh</span>
           </Button>
+
+          {canCreateLead && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsImportModalOpen(true)}
+              className="text-xs gap-1.5 border-[#078783]/40 text-[#078783] hover:bg-[#E6F5F4]"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Import Leads</span>
+            </Button>
+          )}
 
           <Button
             onClick={() => setIsCreateModalOpen(true)}
@@ -597,6 +618,16 @@ export default function LeadsPage() {
         isOpen={Boolean(selectedLeadForDelete)}
         onClose={() => setSelectedLeadForDelete(null)}
         onDeleted={handleLeadDeleted}
+      />
+
+      {/* Bulk Lead Import Modal */}
+      <BulkImportModal
+        isOpen={isImportModalOpen}
+        onClose={() => setIsImportModalOpen(false)}
+        onImported={() => {
+          fetchLeads(false);
+          router.refresh();
+        }}
       />
     </div>
   );
