@@ -1,9 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { getFollowUps, createFollowUp } from "@/lib/storage/follow-ups-store";
 import { followUpSchema } from "@/lib/validations/follow-up";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
   try {
+    const permResult = await requireModulePermission(request, "follow_ups", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(request.url);
     const search = searchParams.get("search")?.toLowerCase() || "";
     const status = searchParams.get("status") || "All";
@@ -96,6 +105,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const permResult = await requireModulePermission(request, "follow_ups", "create");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = followUpSchema.safeParse(body);
 
@@ -111,6 +125,7 @@ export async function POST(request: NextRequest) {
     }
 
     const created = await createFollowUp(validation.data);
+    revalidatePath("/");
     return NextResponse.json(
       {
         success: true,

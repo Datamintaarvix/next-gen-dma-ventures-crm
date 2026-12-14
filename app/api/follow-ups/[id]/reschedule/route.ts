@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { rescheduleFollowUpRecord } from "@/lib/storage/follow-ups-store";
 import { rescheduleFollowUpSchema } from "@/lib/validations/follow-up";
+
+export const dynamic = "force-dynamic";
 
 interface Params {
   params: {
@@ -10,6 +14,11 @@ interface Params {
 
 export async function POST(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "follow_ups", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = rescheduleFollowUpSchema.safeParse(body);
 
@@ -26,6 +35,8 @@ export async function POST(request: NextRequest, { params }: Params) {
 
     const { newDate, newTime, reason } = validation.data;
     const updated = await rescheduleFollowUpRecord(params.id, newDate, newTime, reason);
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

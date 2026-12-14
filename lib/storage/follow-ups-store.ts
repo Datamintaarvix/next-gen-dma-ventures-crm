@@ -103,7 +103,7 @@ export async function getFollowUps(): Promise<FollowUpRecord[]> {
     return records;
   }
   if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    return [];
+    throw new Error("Supabase server configuration is missing for follow-ups.");
   }
   return await readFollowUpsFromDisk();
 }
@@ -122,6 +122,9 @@ export async function getFollowUpById(id: string): Promise<FollowUpRecord | null
     }
 
     return data ? rowToFollowUp(data) : null;
+  }
+  if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    throw new Error("Supabase server configuration is missing for follow-ups.");
   }
   const followUps = await readFollowUpsFromDisk();
   return followUps.find((f) => f.id === id || f.followUpCode === id) || null;
@@ -146,6 +149,9 @@ export async function getFollowUpsByRelated(
 
     return (data || []).map(rowToFollowUp);
   }
+  if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    throw new Error("Supabase server configuration is missing for follow-ups.");
+  }
   const followUps = await readFollowUpsFromDisk();
   return followUps.filter(
     (f) =>
@@ -155,17 +161,21 @@ export async function getFollowUpsByRelated(
 }
 
 export async function createFollowUp(input: FollowUpFormData): Promise<FollowUpRecord> {
+  const useSupabase = isSupabaseServerConfigured();
   // Generate next Follow-up Code
   let nextNum = 3001;
 
-  if (isSupabaseServerConfigured()) {
-    const { data: latest } = await supabaseAdmin
+  if (useSupabase) {
+    const { data: existingCodes, error: codeErr } = await supabaseAdmin
       .from("follow_ups")
-      .select("follow_up_code")
-      .order("created_at", { ascending: false })
-      .limit(10);
+      .select("follow_up_code");
 
-    (latest || []).forEach((f) => {
+    if (codeErr) {
+      console.error("Error reading follow_up_code from Supabase:", codeErr);
+      throw new Error(`Failed to generate follow-up code in Supabase: ${codeErr.message}`);
+    }
+
+    (existingCodes || []).forEach((f) => {
       const match = f.follow_up_code?.match(/FLW-(\d+)/);
       if (match) {
         const num = parseInt(match[1], 10);
@@ -184,24 +194,21 @@ export async function createFollowUp(input: FollowUpFormData): Promise<FollowUpR
   }
 
   let relatedCode = input.relatedCode || null;
+  let linkedLeadId: string | null = null;
+  let linkedEnquiryId: string | null = null;
 
-  // Sync related codes if needed
+  // Resolve related code before inserting follow-up
   if (input.relatedType === "Lead" && input.relatedId && !relatedCode) {
     const lead = await getLeadById(input.relatedId);
     if (lead) {
       relatedCode = lead.leadCode;
-      await updateLead(lead.id, { followUpDate: input.followUpDate });
+      linkedLeadId = lead.id;
     }
   } else if (input.relatedType === "Enquiry" && input.relatedId && !relatedCode) {
     const enquiry = await getEnquiryById(input.relatedId);
     if (enquiry) {
       relatedCode = enquiry.enquiryCode;
-      await updateEnquiry(enquiry.id, { nextFollowUpDate: input.followUpDate });
-      await addCommunicationInteraction(enquiry.id, {
-        type: input.type === "Phone Call" ? "Phone Call" : input.type === "WhatsApp" ? "WhatsApp" : input.type === "Email" ? "Email" : "Note",
-        staffName: input.assignedCounsellor,
-        summary: `Follow-up scheduled for ${input.followUpDate} at ${input.followUpTime} (${input.type}). Priority: ${input.priority}.`,
-      });
+      linkedEnquiryId = enquiry.id;
     }
   }
 
@@ -218,7 +225,9 @@ export async function createFollowUp(input: FollowUpFormData): Promise<FollowUpR
     updatedAt: now,
   };
 
-  if (isSupabaseServerConfigured()) {
+  let createdRecord: FollowUpRecord;
+
+  if (useSupabase) {
     const row = followUpToRow(newFollowUp);
     const { data, error } = await supabaseAdmin
       .from("follow_ups")
@@ -227,29 +236,56 @@ export async function createFollowUp(input: FollowUpFormData): Promise<FollowUpR
       .single();
 
     if (error) {
+      if (error.code === "23505") {
+        throw new Error("Duplicate follow-up code detected. Please retry.");
+      }
       console.error("Error creating follow-up in Supabase:", error);
       throw new Error(`Failed to create follow-up in Supabase: ${error.message}`);
     }
 
-    const created = rowToFollowUp(data);
+    createdRecord = rowToFollowUp(data);
+  } else {
     const diskRecords = await readFollowUpsFromDisk();
-    diskRecords.unshift(created);
-    writeFollowUpsToDisk(diskRecords).catch((e) =>
-      console.error("Failed to sync follow-up to disk:", e)
-    );
-    return created;
+    diskRecords.unshift(newFollowUp);
+    await writeFollowUpsToDisk(diskRecords);
+    createdRecord = newFollowUp;
   }
 
-  const diskRecords = await readFollowUpsFromDisk();
-  diskRecords.unshift(newFollowUp);
-  await writeFollowUpsToDisk(diskRecords);
-  return newFollowUp;
+  // Sync back to source Lead/Enquiry after follow-up creation succeeds
+  if (linkedLeadId) {
+    try {
+      await updateLead(linkedLeadId, { followUpDate: input.followUpDate });
+    } catch (e) {
+      console.error("Failed to sync followUpDate to lead:", e);
+    }
+  } else if (linkedEnquiryId) {
+    try {
+      await updateEnquiry(linkedEnquiryId, { nextFollowUpDate: input.followUpDate });
+      await addCommunicationInteraction(linkedEnquiryId, {
+        type:
+          input.type === "Phone Call"
+            ? "Phone Call"
+            : input.type === "WhatsApp"
+            ? "WhatsApp"
+            : input.type === "Email"
+            ? "Email"
+            : "Note",
+        staffName: input.assignedCounsellor,
+        summary: `Follow-up scheduled for ${input.followUpDate} at ${input.followUpTime} (${input.type}). Priority: ${input.priority}.`,
+      });
+    } catch (e) {
+      console.error("Failed to sync follow-up to enquiry:", e);
+    }
+  }
+
+  return createdRecord;
 }
 
 export async function updateFollowUp(
   id: string,
   input: Partial<FollowUpFormData>
 ): Promise<FollowUpRecord | null> {
+  const useSupabase = isSupabaseServerConfigured();
   const current = await getFollowUpById(id);
   if (!current) return null;
 
@@ -259,7 +295,9 @@ export async function updateFollowUp(
     updatedAt: new Date().toISOString(),
   };
 
-  if (isSupabaseServerConfigured()) {
+  let result: FollowUpRecord;
+
+  if (useSupabase) {
     const row = followUpToRow(updated);
     const { data, error } = await supabaseAdmin
       .from("follow_ups")
@@ -273,25 +311,35 @@ export async function updateFollowUp(
       throw new Error(`Failed to update follow-up in Supabase: ${error.message}`);
     }
 
-    const result = rowToFollowUp(data);
-    const diskRecords = await readFollowUpsFromDisk();
-    const idx = diskRecords.findIndex((f) => f.id === current.id || f.followUpCode === current.followUpCode);
-    if (idx !== -1) {
-      diskRecords[idx] = result;
-      writeFollowUpsToDisk(diskRecords).catch((e) =>
-        console.error("Failed to sync updated follow-up to disk:", e)
-      );
-    }
-    return result;
+    result = rowToFollowUp(data);
+  } else {
+    const followUps = await readFollowUpsFromDisk();
+    const index = followUps.findIndex((f) => f.id === id || f.followUpCode === id);
+    if (index === -1) return null;
+
+    followUps[index] = updated;
+    await writeFollowUpsToDisk(followUps);
+    result = updated;
   }
 
-  const followUps = await readFollowUpsFromDisk();
-  const index = followUps.findIndex((f) => f.id === id || f.followUpCode === id);
-  if (index === -1) return null;
+  // Sync updated follow-up date back to source Lead/Enquiry if date changed
+  if (input.followUpDate && input.followUpDate !== current.followUpDate) {
+    if (result.relatedType === "Lead" && result.relatedId) {
+      try {
+        await updateLead(result.relatedId, { followUpDate: input.followUpDate });
+      } catch (e) {
+        console.error("Failed to sync updated follow-up date to lead:", e);
+      }
+    } else if (result.relatedType === "Enquiry" && result.relatedId) {
+      try {
+        await updateEnquiry(result.relatedId, { nextFollowUpDate: input.followUpDate });
+      } catch (e) {
+        console.error("Failed to sync updated follow-up date to enquiry:", e);
+      }
+    }
+  }
 
-  followUps[index] = updated;
-  await writeFollowUpsToDisk(followUps);
-  return updated;
+  return result;
 }
 
 export async function deleteFollowUp(id: string): Promise<boolean> {
@@ -307,11 +355,6 @@ export async function deleteFollowUp(id: string): Promise<boolean> {
       throw new Error(`Failed to delete follow-up in Supabase: ${error.message}`);
     }
 
-    const diskRecords = await readFollowUpsFromDisk();
-    const filtered = diskRecords.filter((f) => f.id !== id && f.followUpCode !== id);
-    writeFollowUpsToDisk(filtered).catch((e) =>
-      console.error("Failed to sync deleted follow-up from disk:", e)
-    );
     return (data || []).length > 0;
   }
 
@@ -357,15 +400,6 @@ export async function completeFollowUpRecord(
       throw new Error(`Failed to mark follow-up completed in Supabase: ${error.message}`);
     }
     completedRecord = rowToFollowUp(data);
-
-    const diskRecords = await readFollowUpsFromDisk();
-    const idx = diskRecords.findIndex((f) => f.id === current.id || f.followUpCode === current.followUpCode);
-    if (idx !== -1) {
-      diskRecords[idx] = completedRecord;
-      writeFollowUpsToDisk(diskRecords).catch((e) =>
-        console.error("Failed to sync completed follow-up to disk:", e)
-      );
-    }
   } else {
     const followUps = await readFollowUpsFromDisk();
     const index = followUps.findIndex((f) => f.id === id || f.followUpCode === id);
@@ -489,16 +523,7 @@ export async function rescheduleFollowUpRecord(
       throw new Error(`Failed to reschedule follow-up in Supabase: ${error.message}`);
     }
 
-    const result = rowToFollowUp(data);
-    const diskRecords = await readFollowUpsFromDisk();
-    const idx = diskRecords.findIndex((f) => f.id === current.id || f.followUpCode === current.followUpCode);
-    if (idx !== -1) {
-      diskRecords[idx] = result;
-      writeFollowUpsToDisk(diskRecords).catch((e) =>
-        console.error("Failed to sync rescheduled follow-up to disk:", e)
-      );
-    }
-    finalResult = result;
+    finalResult = rowToFollowUp(data);
   } else {
     const followUps = await readFollowUpsFromDisk();
     const index = followUps.findIndex((f) => f.id === id || f.followUpCode === id);

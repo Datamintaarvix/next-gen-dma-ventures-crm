@@ -80,8 +80,8 @@ export async function syncLeadFollowUp(lead: LeadRecord): Promise<FollowUpRecord
       return created;
     } else {
       // Lead status is not 'Follow-up' (e.g. Contacted, Converted, Lost)
-      // Cancel active pending task while strictly preserving history of completed ones
-      if (activeFollowUp && activeFollowUp.status === "Pending") {
+      // Cancel active pending/rescheduled task while strictly preserving history of completed ones
+      if (activeFollowUp) {
         const updated = await updateFollowUp(activeFollowUp.id, {
           status: "Cancelled",
           notes: activeFollowUp.notes
@@ -183,7 +183,7 @@ export async function syncEnquiryFollowUp(
       return created;
     } else {
       // Enquiry status changed away from Follow-up or closed/converted
-      if (activeFollowUp && activeFollowUp.status === "Pending") {
+      if (activeFollowUp) {
         const updated = await updateFollowUp(activeFollowUp.id, {
           status: "Cancelled",
           notes: activeFollowUp.notes

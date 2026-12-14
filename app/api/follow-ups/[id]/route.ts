@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   getFollowUpById,
   updateFollowUp,
   deleteFollowUp,
 } from "@/lib/storage/follow-ups-store";
 import { followUpSchema } from "@/lib/validations/follow-up";
+
+export const dynamic = "force-dynamic";
 
 interface Params {
   params: {
@@ -14,6 +18,11 @@ interface Params {
 
 export async function GET(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "follow_ups", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const record = await getFollowUpById(params.id);
     if (!record) {
       return NextResponse.json(
@@ -32,6 +41,11 @@ export async function GET(request: NextRequest, { params }: Params) {
 
 export async function PUT(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "follow_ups", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = followUpSchema.safeParse(body);
 
@@ -54,6 +68,8 @@ export async function PUT(request: NextRequest, { params }: Params) {
       );
     }
 
+    revalidatePath("/");
+
     return NextResponse.json({
       success: true,
       message: "Follow-up updated successfully",
@@ -69,6 +85,11 @@ export async function PUT(request: NextRequest, { params }: Params) {
 
 export async function DELETE(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "follow_ups", "delete");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const success = await deleteFollowUp(params.id);
     if (!success) {
       return NextResponse.json(
@@ -76,6 +97,8 @@ export async function DELETE(request: NextRequest, { params }: Params) {
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,
