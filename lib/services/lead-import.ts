@@ -164,6 +164,17 @@ function toTrimmedString(val: unknown): string {
   return String(val).trim();
 }
 
+/**
+ * Normalizes imported lead status aliases before enum validation.
+ */
+export function normalizeImportedLeadStatus(rawStatus: unknown): string {
+  const trimmed = toTrimmedString(rawStatus);
+  if (trimmed.toLowerCase() === "on process") {
+    return "Follow-up";
+  }
+  return trimmed;
+}
+
 export function buildLeadInputFromRow(
   rawRow: Record<string, unknown>,
   mapping?: ColumnMapping
@@ -198,7 +209,7 @@ export function buildLeadInputFromRow(
     email: normalizeEmailForDuplicate(toTrimmedString(getVal("email"))),
     interestedCourse: toTrimmedString(getVal("interested_course")),
     leadSource: toTrimmedString(getVal("lead_source")),
-    status: toTrimmedString(getVal("status")),
+    status: normalizeImportedLeadStatus(getVal("status")),
     assignedCounselor: toTrimmedString(getVal("assigned_counselor")),
     followUpDate: normalizeSpreadsheetDate(getVal("follow_up_date")),
     notes: toTrimmedString(getVal("notes")),
