@@ -71,7 +71,7 @@ export async function getBatches(): Promise<BatchRecord[]> {
       updatedAt: row.updated_at,
     }));
   } else if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    batches = [];
+    throw new Error("Supabase server configuration is missing for batches.");
   } else {
     batches = await readBatchesFromDisk();
   }
@@ -124,7 +124,8 @@ export async function getBatchById(id: string): Promise<{
 }
 
 export async function createBatch(input: BatchFormData): Promise<BatchRecord> {
-  const batches = await readBatchesFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const batches = await getBatches();
 
   // Check duplicate batch name
   const existing = batches.find(
@@ -180,13 +181,17 @@ export async function createBatch(input: BatchFormData): Promise<BatchRecord> {
       updated_at: newBatch.updatedAt,
     });
     if (error) {
+      if (error.code === "23505") {
+        throw new Error("Duplicate batch code detected. Please retry.");
+      }
       throw new Error(`Supabase createBatch failed: ${error.message}`);
     }
     return newBatch;
   }
 
-  batches.unshift(newBatch);
-  await writeBatchesToDisk(batches);
+  const diskBatches = await readBatchesFromDisk();
+  diskBatches.unshift(newBatch);
+  await writeBatchesToDisk(diskBatches);
   return newBatch;
 }
 
@@ -194,7 +199,8 @@ export async function updateBatch(
   id: string,
   input: Partial<BatchFormData>
 ): Promise<BatchRecord | null> {
-  const batches = await readBatchesFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const batches = await getBatches();
   const index = batches.findIndex((b) => b.id === id || b.batchCode === id);
   if (index === -1) return null;
 
@@ -215,13 +221,20 @@ export async function updateBatch(
     }
   }
 
+  const updatedMaxCapacity = input.maxCapacity ?? current.maxCapacity;
+  const enrolledCount = current.enrolledCount || 0;
+  const updatedAvailableSeats = Math.max(0, updatedMaxCapacity - enrolledCount);
+
   const updated: BatchRecord = {
     ...current,
     ...input,
+    maxCapacity: updatedMaxCapacity,
+    enrolledCount,
+    availableSeats: updatedAvailableSeats,
     updatedAt: new Date().toISOString(),
   };
 
-  if (isSupabaseServerConfigured()) {
+  if (useSupabase) {
     const { error } = await supabaseAdmin
       .from("batches")
       .update({
@@ -233,6 +246,8 @@ export async function updateBatch(
         class_days: updated.classDays,
         class_timings: updated.classTimings,
         max_capacity: updated.maxCapacity,
+        enrolled_count: updated.enrolledCount,
+        available_seats: updated.availableSeats,
         classroom: updated.classroom,
         description: updated.description || null,
         status: updated.status,
@@ -245,8 +260,12 @@ export async function updateBatch(
     return updated;
   }
 
-  batches[index] = updated;
-  await writeBatchesToDisk(batches);
+  const diskBatches = await readBatchesFromDisk();
+  const diskIndex = diskBatches.findIndex((b) => b.id === current.id);
+  if (diskIndex !== -1) {
+    diskBatches[diskIndex] = updated;
+    await writeBatchesToDisk(diskBatches);
+  }
   return updated;
 }
 
@@ -254,14 +273,15 @@ export async function updateBatchStatus(
   id: string,
   status: BatchStatus
 ): Promise<BatchRecord | null> {
-  const batches = await readBatchesFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const batches = await getBatches();
   const index = batches.findIndex((b) => b.id === id || b.batchCode === id);
   if (index === -1) return null;
 
   batches[index].status = status;
   batches[index].updatedAt = new Date().toISOString();
 
-  if (isSupabaseServerConfigured()) {
+  if (useSupabase) {
     const { error } = await supabaseAdmin
       .from("batches")
       .update({
@@ -275,7 +295,13 @@ export async function updateBatchStatus(
     return batches[index];
   }
 
-  await writeBatchesToDisk(batches);
+  const diskBatches = await readBatchesFromDisk();
+  const diskIndex = diskBatches.findIndex((b) => b.id === batches[index].id);
+  if (diskIndex !== -1) {
+    diskBatches[diskIndex].status = status;
+    diskBatches[diskIndex].updatedAt = batches[index].updatedAt;
+    await writeBatchesToDisk(diskBatches);
+  }
   return batches[index];
 }
 
@@ -283,7 +309,8 @@ export async function deleteBatch(
   id: string,
   force: boolean = false
 ): Promise<{ success: boolean; message?: string; blockedByStudents?: number }> {
-  const batches = await readBatchesFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const batches = await getBatches();
   const index = batches.findIndex((b) => b.id === id || b.batchCode === id);
   if (index === -1) {
     return { success: false, message: "Batch not found" };
@@ -308,7 +335,7 @@ export async function deleteBatch(
     };
   }
 
-  if (isSupabaseServerConfigured()) {
+  if (useSupabase) {
     const { error } = await supabaseAdmin
       .from("batches")
       .delete()
@@ -319,7 +346,8 @@ export async function deleteBatch(
     return { success: true, message: `Batch "${targetBatch.batchName}" deleted successfully.` };
   }
 
-  const filtered = batches.filter((b) => b.id !== targetBatch.id);
+  const diskBatches = await readBatchesFromDisk();
+  const filtered = diskBatches.filter((b) => b.id !== targetBatch.id);
   await writeBatchesToDisk(filtered);
   return { success: true, message: `Batch "${targetBatch.batchName}" deleted successfully.` };
 }
@@ -330,7 +358,8 @@ export async function assignStudentToBatch(
   studentId: string,
   remarks?: string
 ): Promise<{ batch: BatchRecord; student: StudentRecord }> {
-  const batches = await readBatchesFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const batches = await getBatches();
   const batchIndex = batches.findIndex((b) => b.id === batchId || b.batchCode === batchId);
   if (batchIndex === -1) throw new Error("Batch not found");
 
@@ -365,7 +394,13 @@ export async function assignStudentToBatch(
     );
   }
 
-  // Update student record with new batch code and batch name
+  // Update batch studentIds and capacity counts
+  const currentIds = Array.from(new Set([...(batch.studentIds || []), student.id]));
+  const updatedEnrolledCount = currentIds.length;
+  const updatedAvailableSeats = Math.max(0, batch.maxCapacity - updatedEnrolledCount);
+  const now = new Date().toISOString();
+
+  // Update student record with new batch code
   const updatedStudent = await updateStudent(student.id, {
     batchCode: batch.batchCode,
     notes: remarks
@@ -375,25 +410,32 @@ export async function assignStudentToBatch(
 
   if (!updatedStudent) throw new Error("Failed to update student enrollment");
 
-  // Update batch studentIds
-  const currentIds = batch.studentIds || [];
-  if (!currentIds.includes(student.id)) {
-    currentIds.push(student.id);
-    batch.studentIds = currentIds;
-    batch.updatedAt = new Date().toISOString();
+  batch.studentIds = currentIds;
+  batch.enrolledCount = updatedEnrolledCount;
+  batch.availableSeats = updatedAvailableSeats;
+  batch.updatedAt = now;
 
-    if (isSupabaseServerConfigured()) {
-      await supabaseAdmin
-        .from("batches")
-        .update({
-          student_ids: currentIds as any,
-          updated_at: batch.updatedAt,
-        })
-        .or(`id.eq.${batch.id},batch_code.eq.${batch.batchCode}`);
+  if (useSupabase) {
+    const { error } = await supabaseAdmin
+      .from("batches")
+      .update({
+        student_ids: currentIds as any,
+        enrolled_count: updatedEnrolledCount,
+        available_seats: updatedAvailableSeats,
+        updated_at: now,
+      })
+      .or(`id.eq.${batch.id},batch_code.eq.${batch.batchCode}`);
+
+    if (error) {
+      throw new Error(`Supabase assignStudentToBatch failed: ${error.message}`);
     }
-
-    batches[batchIndex] = batch;
-    await writeBatchesToDisk(batches);
+  } else {
+    const diskBatches = await readBatchesFromDisk();
+    const diskIndex = diskBatches.findIndex((b) => b.id === batch.id);
+    if (diskIndex !== -1) {
+      diskBatches[diskIndex] = batch;
+      await writeBatchesToDisk(diskBatches);
+    }
   }
 
   return { batch, student: updatedStudent };
@@ -405,6 +447,7 @@ export async function transferStudentBatch(
   toBatchId: string,
   remarks?: string
 ): Promise<{ fromBatchCode: string; toBatch: BatchRecord; student: StudentRecord }> {
+  const useSupabase = isSupabaseServerConfigured();
   const students = await getStudents();
   const student = students.find((s) => s.id === studentId || s.studentCode === studentId);
   if (!student) throw new Error("Student not found");
@@ -415,28 +458,44 @@ export async function transferStudentBatch(
   const result = await assignStudentToBatch(toBatchId, studentId, remarks);
 
   // Remove from old batch studentIds list
-  const batches = await readBatchesFromDisk();
+  const batches = await getBatches();
   const oldBatchIndex = batches.findIndex(
     (b) => b.batchCode.toLowerCase() === fromBatchCode?.toLowerCase()
   );
-  if (oldBatchIndex !== -1) {
-    const updatedIds = (batches[oldBatchIndex].studentIds || []).filter(
+  if (oldBatchIndex !== -1 && batches[oldBatchIndex].id !== result.batch.id) {
+    const oldBatch = batches[oldBatchIndex];
+    const updatedIds = (oldBatch.studentIds || []).filter(
       (id) => id !== student.id
     );
-    batches[oldBatchIndex].studentIds = updatedIds;
-    batches[oldBatchIndex].updatedAt = new Date().toISOString();
+    const updatedEnrolledCount = updatedIds.length;
+    const updatedAvailableSeats = Math.max(0, oldBatch.maxCapacity - updatedEnrolledCount);
+    const now = new Date().toISOString();
 
-    if (isSupabaseServerConfigured()) {
-      await supabaseAdmin
+    if (useSupabase) {
+      const { error } = await supabaseAdmin
         .from("batches")
         .update({
           student_ids: updatedIds as any,
-          updated_at: batches[oldBatchIndex].updatedAt,
+          enrolled_count: updatedEnrolledCount,
+          available_seats: updatedAvailableSeats,
+          updated_at: now,
         })
-        .or(`id.eq.${batches[oldBatchIndex].id},batch_code.eq.${batches[oldBatchIndex].batchCode}`);
-    }
+        .or(`id.eq.${oldBatch.id},batch_code.eq.${oldBatch.batchCode}`);
 
-    await writeBatchesToDisk(batches);
+      if (error) {
+        throw new Error(`Supabase transferStudentBatch failed updating source batch: ${error.message}`);
+      }
+    } else {
+      const diskBatches = await readBatchesFromDisk();
+      const diskIndex = diskBatches.findIndex((b) => b.id === oldBatch.id);
+      if (diskIndex !== -1) {
+        diskBatches[diskIndex].studentIds = updatedIds;
+        diskBatches[diskIndex].enrolledCount = updatedEnrolledCount;
+        diskBatches[diskIndex].availableSeats = updatedAvailableSeats;
+        diskBatches[diskIndex].updatedAt = now;
+        await writeBatchesToDisk(diskBatches);
+      }
+    }
   }
 
   return {
@@ -451,26 +510,42 @@ export async function removeStudentFromBatch(
   batchId: string,
   studentId: string
 ): Promise<boolean> {
-  const batches = await readBatchesFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const batches = await getBatches();
   const batchIndex = batches.findIndex((b) => b.id === batchId || b.batchCode === batchId);
   if (batchIndex === -1) return false;
 
   const batch = batches[batchIndex];
   const updatedIds = (batch.studentIds || []).filter((id) => id !== studentId);
-  batch.studentIds = updatedIds;
-  batch.updatedAt = new Date().toISOString();
+  const updatedEnrolledCount = updatedIds.length;
+  const updatedAvailableSeats = Math.max(0, batch.maxCapacity - updatedEnrolledCount);
+  const now = new Date().toISOString();
 
-  if (isSupabaseServerConfigured()) {
-    await supabaseAdmin
+  if (useSupabase) {
+    const { error } = await supabaseAdmin
       .from("batches")
       .update({
         student_ids: updatedIds as any,
-        updated_at: batch.updatedAt,
+        enrolled_count: updatedEnrolledCount,
+        available_seats: updatedAvailableSeats,
+        updated_at: now,
       })
       .or(`id.eq.${batch.id},batch_code.eq.${batch.batchCode}`);
-  }
 
-  await writeBatchesToDisk(batches);
+    if (error) {
+      throw new Error(`Supabase removeStudentFromBatch failed: ${error.message}`);
+    }
+  } else {
+    const diskBatches = await readBatchesFromDisk();
+    const diskIndex = diskBatches.findIndex((b) => b.id === batch.id);
+    if (diskIndex !== -1) {
+      diskBatches[diskIndex].studentIds = updatedIds;
+      diskBatches[diskIndex].enrolledCount = updatedEnrolledCount;
+      diskBatches[diskIndex].availableSeats = updatedAvailableSeats;
+      diskBatches[diskIndex].updatedAt = now;
+      await writeBatchesToDisk(diskBatches);
+    }
+  }
 
   // Unlink batch on student record
   await updateStudent(studentId, {

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { updateBatchStatus } from "@/lib/storage/batches-store";
 import { batchStatusUpdateSchema } from "@/lib/validations/batch";
 
@@ -13,6 +14,11 @@ interface Params {
 
 export async function PATCH(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "batches", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = batchStatusUpdateSchema.safeParse(body);
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   getBatchById,
   updateBatch,
@@ -17,6 +18,11 @@ interface Params {
 
 export async function GET(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "batches", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { batch, enrolledStudents } = await getBatchById(params.id);
     if (!batch) {
       return NextResponse.json(
@@ -42,6 +48,11 @@ export async function GET(request: NextRequest, { params }: Params) {
 
 export async function PUT(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "batches", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = batchSchema.partial().safeParse(body);
 
@@ -81,6 +92,11 @@ export async function PUT(request: NextRequest, { params }: Params) {
 
 export async function DELETE(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "batches", "delete");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(request.url);
     const force = searchParams.get("force") === "true";
 

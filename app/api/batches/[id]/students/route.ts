@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   assignStudentToBatch,
   transferStudentBatch,
@@ -17,6 +18,11 @@ interface Params {
 
 export async function POST(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "batches", "create");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = assignStudentSchema.safeParse(body);
 
@@ -61,6 +67,11 @@ export async function POST(request: NextRequest, { params }: Params) {
 
 export async function DELETE(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "batches", "delete");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(request.url);
     const studentId = searchParams.get("studentId");
 
