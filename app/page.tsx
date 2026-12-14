@@ -27,33 +27,58 @@ import { getStudents } from "@/lib/storage/students-store";
 import { getAdmissions } from "@/lib/storage/admissions-store";
 import { getPayments } from "@/lib/storage/payments-store";
 import { getBatches } from "@/lib/storage/batches-store";
-import { getCounsellingSessions } from "@/lib/storage/counselling-store";
 import { readPlacementsFromDisk } from "@/lib/storage/placements-store";
+import { isSupabaseServerConfigured } from "@/lib/supabase/server";
 import { DashboardRefresher } from "@/components/dashboard/dashboard-refresher";
 
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 
 export default async function DashboardPage() {
-  // Fetch real-time live data directly from primary Supabase storage
-  const [
-    leads,
-    enquiries,
-    students,
-    admissions,
-    payments,
-    batches,
-    counselling,
-    placements,
-  ] = await Promise.all([
-    getLeads(),
-    getEnquiries(),
-    getStudents(),
-    getAdmissions(),
-    getPayments(),
-    getBatches(),
-    getCounsellingSessions(),
-    readPlacementsFromDisk(),
-  ]);
+  let dashboardError: string | null = null;
+  let leads: Awaited<ReturnType<typeof getLeads>> = [];
+  let enquiries: Awaited<ReturnType<typeof getEnquiries>> = [];
+  let students: Awaited<ReturnType<typeof getStudents>> = [];
+  let admissions: Awaited<ReturnType<typeof getAdmissions>> = [];
+  let payments: Awaited<ReturnType<typeof getPayments>> = [];
+  let batches: Awaited<ReturnType<typeof getBatches>> = [];
+  let placements: Awaited<ReturnType<typeof readPlacementsFromDisk>> = {
+    companies: [],
+    jobs: [],
+    profiles: [],
+    applications: [],
+    offers: [],
+  };
+
+  if (process.env.NODE_ENV === "production" && !isSupabaseServerConfigured()) {
+    dashboardError =
+      "Live database connection is not configured on the server. Please verify server environment variables.";
+  } else {
+    try {
+      // Fetch real-time live data directly from primary Supabase storage (no-store)
+      [
+        leads,
+        enquiries,
+        students,
+        admissions,
+        payments,
+        batches,
+        placements,
+      ] = await Promise.all([
+        getLeads(),
+        getEnquiries(),
+        getStudents(),
+        getAdmissions(),
+        getPayments(),
+        getBatches(),
+        readPlacementsFromDisk(),
+      ]);
+    } catch (err: any) {
+      console.error("DashboardPage live fetch error:", err?.message || err);
+      dashboardError =
+        "Unable to load live dashboard metrics from the database. Please try refreshing.";
+    }
+  }
 
   const totalLeads = leads.length;
   const totalEnquiries = enquiries.length;
@@ -198,29 +223,40 @@ export default async function DashboardPage() {
         </div>
       </div>
 
-      {/* Live Stat Cards Grid (8 Live Metrics) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-4">
-        {statCards.map((stat) => {
-          const Icon = stat.icon;
-          return (
-            <Link key={stat.title} href={stat.href} className="group">
-              <Card className="p-4 sm:p-5 hover:shadow-md transition-shadow relative bg-white border border-[#E2ECEB] rounded-xl h-full flex flex-col justify-between">
-                <div className="flex items-center justify-between mb-2">
-                  <div className={`w-8 h-8 rounded-lg ${stat.bgColor} flex items-center justify-center ${stat.textColor}`}>
-                    <Icon className="w-4 h-4" />
+      {/* Error Banner (never mask genuine DB errors as zero KPIs) */}
+      {dashboardError ? (
+        <Card className="p-6 border border-rose-200 bg-rose-50 text-rose-800 rounded-xl flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <h3 className="text-sm font-bold">Dashboard Data Unavailable</h3>
+            <p className="text-xs text-rose-700">{dashboardError}</p>
+          </div>
+        </Card>
+      ) : (
+        /* Live Stat Cards Grid (8 Live Metrics) */
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-4">
+          {statCards.map((stat) => {
+            const Icon = stat.icon;
+            return (
+              <Link key={stat.title} href={stat.href} className="group">
+                <Card className="p-4 sm:p-5 hover:shadow-md transition-shadow relative bg-white border border-[#E2ECEB] rounded-xl h-full flex flex-col justify-between">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className={`w-8 h-8 rounded-lg ${stat.bgColor} flex items-center justify-center ${stat.textColor}`}>
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <ArrowUpRight className="w-4 h-4 text-gray-400 group-hover:text-[#078783] transition-colors" />
                   </div>
-                  <ArrowUpRight className="w-4 h-4 text-gray-400 group-hover:text-[#078783] transition-colors" />
-                </div>
-                <div>
-                  <p className="text-xs text-[#5A7178] font-normal mb-1">{stat.title}</p>
-                  <h3 className="text-2xl font-bold text-[#11232B] tracking-tight mb-1">{stat.value}</h3>
-                  <p className="text-[11px] text-[#078783] font-medium truncate">{stat.subtext}</p>
-                </div>
-              </Card>
-            </Link>
-          );
-        })}
-      </div>
+                  <div>
+                    <p className="text-xs text-[#5A7178] font-normal mb-1">{stat.title}</p>
+                    <h3 className="text-2xl font-bold text-[#11232B] tracking-tight mb-1">{stat.value}</h3>
+                    <p className="text-[11px] text-[#078783] font-medium truncate">{stat.subtext}</p>
+                  </div>
+                </Card>
+              </Link>
+            );
+          })}
+        </div>
+      )}
 
       {/* Quick Operations Launchpad */}
       <Card className="border border-gray-200 bg-white shadow-sm rounded-xl p-5">

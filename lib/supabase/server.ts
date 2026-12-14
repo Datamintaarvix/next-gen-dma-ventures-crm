@@ -35,6 +35,13 @@ let cachedAdminClient: SupabaseClient<any> | null = null;
 let lastUsedUrl = "";
 let lastUsedKey = "";
 
+const noStoreFetch: typeof fetch = (input, init) => {
+  return fetch(input, {
+    ...init,
+    cache: "no-store",
+  });
+};
+
 /**
  * Returns a server-side Supabase client.
  * Uses SUPABASE_SERVICE_ROLE_KEY for server operations, strictly isolated from client bundles.
@@ -53,6 +60,9 @@ export function getSupabaseAdminClient(): SupabaseClient<any> {
             autoRefreshToken: false,
             persistSession: false,
           },
+          global: {
+            fetch: noStoreFetch,
+          },
         }
       );
     } else {
@@ -60,6 +70,9 @@ export function getSupabaseAdminClient(): SupabaseClient<any> {
         auth: {
           autoRefreshToken: false,
           persistSession: false,
+        },
+        global: {
+          fetch: noStoreFetch,
         },
       });
       lastUsedUrl = url;
