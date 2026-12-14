@@ -7,7 +7,8 @@ import {
   CourseStatus,
 } from "@/lib/validations/course";
 import { getStudents } from "./students-store";
-import { studentBatchList, BatchInfo } from "@/lib/validations/student";
+import { getBatches } from "./batches-store";
+import { BatchInfo } from "@/lib/validations/student";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DATA_FILE = path.join(DATA_DIR, "courses.json");
@@ -74,27 +75,30 @@ export async function getCourses(): Promise<CourseRecord[]> {
       updatedAt: row.updated_at,
     }));
   } else if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    courses = [];
+    throw new Error("Supabase server configuration is missing for courses.");
   } else {
     courses = await readCoursesFromDisk();
   }
 
-  const students = await getStudents();
+  const [students, batches] = await Promise.all([getStudents(), getBatches()]);
 
-  // Dynamically enrich courses with actual enrolled student count and active batches
+  // Dynamically enrich courses with actual enrolled student count and live batches
   return courses.map((course) => {
     const matchingStudents = students.filter(
       (s) => s.course.toLowerCase() === course.courseName.toLowerCase()
     );
-    const matchingBatches = studentBatchList.filter(
-      (b) => b.course.toLowerCase() === course.courseName.toLowerCase()
+    const matchingBatches = batches.filter(
+      (b) =>
+        b.courseName.toLowerCase() === course.courseName.toLowerCase() &&
+        b.status !== "Cancelled" &&
+        b.status !== "Completed"
     );
 
     return {
       ...course,
       enrolledStudentsCount: matchingStudents.length,
       activeBatchesCount: matchingBatches.length,
-      activeBatchesList: matchingBatches.map((b) => b.code),
+      activeBatchesList: matchingBatches.map((b) => b.batchCode),
     };
   });
 }
@@ -113,20 +117,28 @@ export async function getCourseById(id: string): Promise<{
     return { course: null, enrolledStudents: [], associatedBatches: [] };
   }
 
-  const allStudents = await getStudents();
+  const [allStudents, allBatches] = await Promise.all([getStudents(), getBatches()]);
   const enrolledStudents = allStudents.filter(
     (s) => s.course.toLowerCase() === course.courseName.toLowerCase()
   );
 
-  const associatedBatches = studentBatchList.filter(
-    (b) => b.course.toLowerCase() === course.courseName.toLowerCase()
-  );
+  const associatedBatches: BatchInfo[] = allBatches
+    .filter((b) => b.courseName.toLowerCase() === course.courseName.toLowerCase())
+    .map((b) => ({
+      code: b.batchCode,
+      course: b.courseName,
+      name: b.batchName,
+      trainer: b.trainer,
+      timing: b.classTimings,
+      days: b.classDays,
+    }));
 
   return { course, enrolledStudents, associatedBatches };
 }
 
 export async function createCourse(input: CourseFormData): Promise<CourseRecord> {
-  const courses = await readCoursesFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const courses = await getCourses();
 
   // Check duplicate course name
   const existing = courses.find(
@@ -160,7 +172,7 @@ export async function createCourse(input: CourseFormData): Promise<CourseRecord>
     updatedAt: now,
   };
 
-  if (isSupabaseServerConfigured()) {
+  if (useSupabase) {
     const { error } = await supabaseAdmin.from("courses").insert({
       id: newCourse.id,
       course_code: newCourse.courseCode,
@@ -185,13 +197,17 @@ export async function createCourse(input: CourseFormData): Promise<CourseRecord>
       updated_at: newCourse.updatedAt,
     });
     if (error) {
+      if (error.code === "23505") {
+        throw new Error("Duplicate course code detected. Please retry.");
+      }
       throw new Error(`Supabase createCourse failed: ${error.message}`);
     }
     return newCourse;
   }
 
-  courses.push(newCourse);
-  await writeCoursesToDisk(courses);
+  const diskCourses = await readCoursesFromDisk();
+  diskCourses.push(newCourse);
+  await writeCoursesToDisk(diskCourses);
   return newCourse;
 }
 
@@ -199,7 +215,8 @@ export async function updateCourse(
   id: string,
   input: Partial<CourseFormData>
 ): Promise<CourseRecord | null> {
-  const courses = await readCoursesFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const courses = await getCourses();
   const index = courses.findIndex((c) => c.id === id || c.courseCode === id);
   if (index === -1) return null;
 
@@ -226,7 +243,7 @@ export async function updateCourse(
     updatedAt: new Date().toISOString(),
   };
 
-  if (isSupabaseServerConfigured()) {
+  if (useSupabase) {
     const updatePayload: Record<string, any> = {
       updated_at: updated.updatedAt,
     };
@@ -255,8 +272,12 @@ export async function updateCourse(
     return updated;
   }
 
-  courses[index] = updated;
-  await writeCoursesToDisk(courses);
+  const diskCourses = await readCoursesFromDisk();
+  const diskIndex = diskCourses.findIndex((c) => c.id === current.id);
+  if (diskIndex !== -1) {
+    diskCourses[diskIndex] = updated;
+    await writeCoursesToDisk(diskCourses);
+  }
   return updated;
 }
 
@@ -264,14 +285,15 @@ export async function updateCourseStatus(
   id: string,
   status: CourseStatus
 ): Promise<CourseRecord | null> {
-  const courses = await readCoursesFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const courses = await getCourses();
   const index = courses.findIndex((c) => c.id === id || c.courseCode === id);
   if (index === -1) return null;
 
   courses[index].status = status;
   courses[index].updatedAt = new Date().toISOString();
 
-  if (isSupabaseServerConfigured()) {
+  if (useSupabase) {
     const { error } = await supabaseAdmin
       .from("courses")
       .update({
@@ -285,7 +307,13 @@ export async function updateCourseStatus(
     return courses[index];
   }
 
-  await writeCoursesToDisk(courses);
+  const diskCourses = await readCoursesFromDisk();
+  const diskIndex = diskCourses.findIndex((c) => c.id === courses[index].id);
+  if (diskIndex !== -1) {
+    diskCourses[diskIndex].status = status;
+    diskCourses[diskIndex].updatedAt = courses[index].updatedAt;
+    await writeCoursesToDisk(diskCourses);
+  }
   return courses[index];
 }
 
@@ -293,7 +321,8 @@ export async function deleteCourse(
   id: string,
   force: boolean = false
 ): Promise<{ success: boolean; message?: string; blockedByStudents?: number }> {
-  const courses = await readCoursesFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const courses = await getCourses();
   const index = courses.findIndex((c) => c.id === id || c.courseCode === id);
   if (index === -1) {
     return { success: false, message: "Course not found" };
@@ -317,7 +346,7 @@ export async function deleteCourse(
     };
   }
 
-  if (isSupabaseServerConfigured()) {
+  if (useSupabase) {
     const { error } = await supabaseAdmin
       .from("courses")
       .delete()
@@ -328,7 +357,8 @@ export async function deleteCourse(
     return { success: true, message: `Course "${targetCourse.courseName}" deleted successfully.` };
   }
 
-  const filtered = courses.filter((c) => c.id !== targetCourse.id);
+  const diskCourses = await readCoursesFromDisk();
+  const filtered = diskCourses.filter((c) => c.id !== targetCourse.id);
   await writeCoursesToDisk(filtered);
   return { success: true, message: `Course "${targetCourse.courseName}" deleted successfully.` };
 }

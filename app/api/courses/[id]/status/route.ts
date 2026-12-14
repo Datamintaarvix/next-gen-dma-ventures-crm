@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { updateCourseStatus } from "@/lib/storage/courses-store";
 import { courseStatusUpdateSchema } from "@/lib/validations/course";
+
+export const dynamic = "force-dynamic";
 
 interface Params {
   params: {
@@ -10,6 +14,11 @@ interface Params {
 
 export async function PATCH(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "courses", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = courseStatusUpdateSchema.safeParse(body);
 
@@ -33,6 +42,8 @@ export async function PATCH(request: NextRequest, { params }: Params) {
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

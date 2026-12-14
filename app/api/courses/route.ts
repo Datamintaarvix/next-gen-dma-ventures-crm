@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   getCourses,
   createCourse,
@@ -6,8 +8,15 @@ import {
 } from "@/lib/storage/courses-store";
 import { courseSchema } from "@/lib/validations/course";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
   try {
+    const permResult = await requireModulePermission(request, "courses", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(request.url);
     const search = searchParams.get("search")?.toLowerCase().trim() || "";
     const category = searchParams.get("category") || "All";
@@ -78,6 +87,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const permResult = await requireModulePermission(request, "courses", "create");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = courseSchema.safeParse(body);
 
@@ -93,6 +107,7 @@ export async function POST(request: NextRequest) {
     }
 
     const created = await createCourse(validation.data);
+    revalidatePath("/");
     return NextResponse.json(
       {
         success: true,

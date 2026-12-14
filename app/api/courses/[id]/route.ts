@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   getCourseById,
   updateCourse,
   deleteCourse,
 } from "@/lib/storage/courses-store";
 import { courseSchema } from "@/lib/validations/course";
+
+export const dynamic = "force-dynamic";
 
 interface Params {
   params: {
@@ -14,6 +18,11 @@ interface Params {
 
 export async function GET(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "courses", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { course, enrolledStudents, associatedBatches } = await getCourseById(params.id);
     if (!course) {
       return NextResponse.json(
@@ -40,6 +49,11 @@ export async function GET(request: NextRequest, { params }: Params) {
 
 export async function PUT(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "courses", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = courseSchema.partial().safeParse(body);
 
@@ -62,6 +76,8 @@ export async function PUT(request: NextRequest, { params }: Params) {
       );
     }
 
+    revalidatePath("/");
+
     return NextResponse.json({
       success: true,
       message: "Course updated successfully",
@@ -77,6 +93,11 @@ export async function PUT(request: NextRequest, { params }: Params) {
 
 export async function DELETE(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "courses", "delete");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(request.url);
     const force = searchParams.get("force") === "true";
 
@@ -92,6 +113,8 @@ export async function DELETE(request: NextRequest, { params }: Params) {
         { status: 400 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,
