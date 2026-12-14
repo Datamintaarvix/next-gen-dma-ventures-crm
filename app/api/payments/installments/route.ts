@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   getInstallmentPlans,
   getInstallmentPlanByAdmission,
@@ -10,6 +11,11 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
+    const permResult = await requireModulePermission(request, "payments", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(request.url);
     const admissionId = searchParams.get("admissionId");
 
@@ -43,6 +49,11 @@ export async function GET(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
+    const permResult = await requireModulePermission(request, "payments", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = updateInstallmentPlanSchema.safeParse(body);
 

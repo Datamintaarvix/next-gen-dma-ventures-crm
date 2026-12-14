@@ -111,7 +111,7 @@ export async function getPayments(): Promise<PaymentTransactionRecord[]> {
     }));
   }
   if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    return [];
+    throw new Error("Supabase server configuration is missing for payments.");
   }
   return await readPaymentsFromDisk();
 }
@@ -177,7 +177,7 @@ export async function getPaymentById(id: string): Promise<PaymentTransactionReco
 
 // Generate Next Payment ID and Receipt Number
 export async function getNextPaymentIds(): Promise<{ id: string; receiptNo: string }> {
-  const payments = await readPaymentsFromDisk();
+  const payments = await getPayments();
   let maxPayNum = 100;
   let maxRecNum = 200;
 
@@ -202,7 +202,8 @@ export async function getNextPaymentIds(): Promise<{ id: string; receiptNo: stri
 
 // Record a New Payment Transaction
 export async function recordPayment(input: CreatePaymentFormData): Promise<PaymentTransactionRecord> {
-  const payments = await readPaymentsFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const payments = await getPayments();
 
   // 1. Validate Admission and Student
   const admissions = await getAdmissions();
@@ -281,8 +282,8 @@ export async function recordPayment(input: CreatePaymentFormData): Promise<Payme
     updatedAt: now,
   };
 
-  // 6. Update linked Admission
-  const admissionPayments = admission.paymentHistory || [];
+  // 6. Save Payment to Supabase first (or Disk in local mode) so failures don't leave partial admission/student updates
+  const admissionPayments = [...(admission.paymentHistory || [])];
   admissionPayments.push({
     id: paymentId,
     receiptNo,
@@ -293,7 +294,7 @@ export async function recordPayment(input: CreatePaymentFormData): Promise<Payme
     remarks: input.notes || `Installment payment received by ${input.receivedBy}`,
   });
 
-  const timeline = admission.timeline || [];
+  const timeline = [...(admission.timeline || [])];
   timeline.unshift({
     id: `tl-${Date.now()}`,
     date: now,
@@ -303,82 +304,11 @@ export async function recordPayment(input: CreatePaymentFormData): Promise<Payme
     performedBy: input.receivedBy,
   });
 
-  await updateAdmission(admission.id, {
-    status: admission.status === "Approved" && newCumulativePaid > 0 ? "Enrolled" : admission.status,
-  });
+  const newAdmissionStatus =
+    admission.status === "Approved" && newCumulativePaid > 0 ? "Enrolled" : admission.status;
+  const newAdmissionPaymentStatus = newOutstandingBalance === 0 ? "Paid" : "Partial";
 
-  // Re-read admissions to update JSON directly
-  const freshAdmissions = await getAdmissions();
-  const admIdx = freshAdmissions.findIndex((a) => a.id === admission.id);
-  if (admIdx !== -1) {
-    freshAdmissions[admIdx].paidAmount = newCumulativePaid;
-    freshAdmissions[admIdx].pendingAmount = newOutstandingBalance;
-    freshAdmissions[admIdx].paymentStatus = newOutstandingBalance === 0 ? "Paid" : "Partial";
-    freshAdmissions[admIdx].paymentHistory = admissionPayments;
-    freshAdmissions[admIdx].timeline = timeline;
-    freshAdmissions[admIdx].updatedAt = now;
-    const ADM_FILE = path.join(DATA_DIR, "admissions.json");
-    await fs.writeFile(ADM_FILE, JSON.stringify(freshAdmissions, null, 2), "utf-8");
-  }
-
-  // 7. Update Student record
-  await updateStudent(student.id, {
-    paidAmount: newCumulativePaid,
-  });
-
-  // 8. Update Installments Schedule
-  try {
-    const plans = await readInstallmentsFromDisk();
-    const planIndex = plans.findIndex((p) => p.admissionId === admission.id || p.admissionCode === admission.admissionCode);
-    if (planIndex !== -1) {
-      const plan = plans[planIndex];
-      plan.paidAmount = newCumulativePaid;
-      plan.pendingAmount = newOutstandingBalance;
-      plan.updatedAt = now;
-
-      // Find matching or first pending/overdue installment
-      let remainingToApply = paymentAmount;
-      for (const inst of plan.installments) {
-        if (remainingToApply <= 0) break;
-        if (inst.status !== "Paid") {
-          const dueForThisInst = inst.amount - (inst.paidAmount || 0);
-          if (remainingToApply >= dueForThisInst) {
-            inst.paidAmount = inst.amount;
-            inst.status = "Paid";
-            inst.paidDate = input.paymentDate;
-            inst.receiptNo = receiptNo;
-            inst.transactionRef = input.transactionRef;
-            remainingToApply -= dueForThisInst;
-          } else {
-            inst.paidAmount = (inst.paidAmount || 0) + remainingToApply;
-            inst.status = "Partially Paid";
-            inst.paidDate = input.paymentDate;
-            inst.receiptNo = receiptNo;
-            remainingToApply = 0;
-          }
-        }
-      }
-
-      if (isSupabaseServerConfigured()) {
-        await supabaseAdmin
-          .from("installments")
-          .update({
-            paid_amount: newCumulativePaid,
-            pending_amount: newOutstandingBalance,
-            installments: plan.installments as any,
-            updated_at: now,
-          })
-          .or(`id.eq.${plan.id},admission_id.eq.${admission.id}`);
-      }
-
-      await writeInstallmentsToDisk(plans);
-    }
-  } catch (err) {
-    console.warn("Could not synchronize installments plan:", err);
-  }
-
-  // 9. Save Payment to Supabase and Disk
-  if (isSupabaseServerConfigured()) {
+  if (useSupabase) {
     const { error: payErr } = await supabaseAdmin.from("payments").insert({
       id: newPayment.id,
       receipt_no: newPayment.receiptNo,
@@ -411,23 +341,119 @@ export async function recordPayment(input: CreatePaymentFormData): Promise<Payme
       updated_at: newPayment.updatedAt,
     });
     if (payErr) {
+      if (payErr.code === "23505") {
+        throw new Error("Duplicate payment receipt or transaction reference detected. Please retry.");
+      }
       throw new Error(`Supabase recordPayment failed: ${payErr.message}`);
     }
-    return newPayment;
+
+    // 7. Synchronize Admission in Supabase
+    const { error: admErr } = await supabaseAdmin
+      .from("admissions")
+      .update({
+        status: newAdmissionStatus,
+        paid_amount: newCumulativePaid,
+        pending_amount: newOutstandingBalance,
+        payment_status: newAdmissionPaymentStatus,
+        payment_history: admissionPayments as any,
+        timeline: timeline as any,
+        updated_at: now,
+      })
+      .eq("id", admission.id);
+    if (admErr) {
+      throw new Error(`Supabase admission payment sync failed: ${admErr.message}`);
+    }
+  } else {
+    await updateAdmission(admission.id, {
+      status: newAdmissionStatus,
+    });
+    const freshAdmissions = await getAdmissions();
+    const admIdx = freshAdmissions.findIndex((a) => a.id === admission.id);
+    if (admIdx !== -1) {
+      freshAdmissions[admIdx].paidAmount = newCumulativePaid;
+      freshAdmissions[admIdx].pendingAmount = newOutstandingBalance;
+      freshAdmissions[admIdx].paymentStatus = newAdmissionPaymentStatus;
+      freshAdmissions[admIdx].paymentHistory = admissionPayments;
+      freshAdmissions[admIdx].timeline = timeline;
+      freshAdmissions[admIdx].updatedAt = now;
+      const ADM_FILE = path.join(DATA_DIR, "admissions.json");
+      await fs.writeFile(ADM_FILE, JSON.stringify(freshAdmissions, null, 2), "utf-8");
+    }
   }
 
-  payments.unshift(newPayment);
-  await writePaymentsToDisk(payments);
+  // 8. Update Student record
+  await updateStudent(student.id, {
+    paidAmount: newCumulativePaid,
+  });
+
+  // 9. Update Installments Schedule
+  try {
+    const plans = await getInstallmentPlans();
+    const planIndex = plans.findIndex((p) => p.admissionId === admission.id || p.admissionCode === admission.admissionCode);
+    if (planIndex !== -1) {
+      const plan = plans[planIndex];
+      plan.paidAmount = newCumulativePaid;
+      plan.pendingAmount = newOutstandingBalance;
+      plan.updatedAt = now;
+
+      let remainingToApply = paymentAmount;
+      for (const inst of plan.installments) {
+        if (remainingToApply <= 0) break;
+        if (inst.status !== "Paid") {
+          const dueForThisInst = inst.amount - (inst.paidAmount || 0);
+          if (remainingToApply >= dueForThisInst) {
+            inst.paidAmount = inst.amount;
+            inst.status = "Paid";
+            inst.paidDate = input.paymentDate;
+            inst.receiptNo = receiptNo;
+            inst.transactionRef = input.transactionRef;
+            remainingToApply -= dueForThisInst;
+          } else {
+            inst.paidAmount = (inst.paidAmount || 0) + remainingToApply;
+            inst.status = "Partially Paid";
+            inst.paidDate = input.paymentDate;
+            inst.receiptNo = receiptNo;
+            remainingToApply = 0;
+          }
+        }
+      }
+
+      if (useSupabase) {
+        await supabaseAdmin
+          .from("installments")
+          .update({
+            paid_amount: newCumulativePaid,
+            pending_amount: newOutstandingBalance,
+            installments: plan.installments as any,
+            updated_at: now,
+          })
+          .or(`id.eq.${plan.id},admission_id.eq.${admission.id}`);
+      } else {
+        await writeInstallmentsToDisk(plans);
+      }
+    }
+  } catch (err) {
+    console.warn("Could not synchronize installments plan:", err);
+  }
+
+  if (!useSupabase) {
+    payments.unshift(newPayment);
+    await writePaymentsToDisk(payments);
+  }
 
   return newPayment;
 }
 
 // Record an Auditable Refund
 export async function recordRefund(input: RefundPaymentFormData): Promise<PaymentTransactionRecord> {
-  const payments = await readPaymentsFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const payments = await getPayments();
   const originalPayment = payments.find((p) => p.id === input.paymentId);
   if (!originalPayment) {
     throw new Error("Original payment transaction not found");
+  }
+  if (originalPayment.type !== "Payment") {
+    throw new Error("Refunds can only be processed against a Payment transaction");
   }
 
   const refundAmount = Number(input.refundAmount);
@@ -443,38 +469,6 @@ export async function recordRefund(input: RefundPaymentFormData): Promise<Paymen
 
   const { id: refundId, receiptNo: refundReceiptNo } = await getNextPaymentIds();
   const now = new Date().toISOString();
-
-  // Adjust admissions and students
-  const admissions = await getAdmissions();
-  const admission = admissions.find((a) => a.id === originalPayment.admissionId);
-  if (admission) {
-    const newPaid = Math.max(0, admission.paidAmount - refundAmount);
-    const newPending = Math.min(admission.finalFee, admission.pendingAmount + refundAmount);
-    const newStatus = newPaid === 0 ? "Pending" : "Partial";
-
-    admission.paidAmount = newPaid;
-    admission.pendingAmount = newPending;
-    admission.paymentStatus = newStatus;
-    admission.timeline = [
-      {
-        id: `tl-${Date.now()}`,
-        date: now,
-        status: admission.status,
-        title: "Tuition Refund Processed",
-        description: `Refund of ₹${refundAmount.toLocaleString("en-IN")} processed via ${input.refundMethod}. Reason: ${input.refundReason}. Authorized by ${input.authorizedBy}.`,
-        performedBy: input.authorizedBy,
-      },
-      ...(admission.timeline || []),
-    ];
-
-    const ADM_FILE = path.join(DATA_DIR, "admissions.json");
-    await fs.writeFile(ADM_FILE, JSON.stringify(admissions, null, 2), "utf-8");
-
-    // Update student
-    await updateStudent(originalPayment.studentId, {
-      paidAmount: newPaid,
-    });
-  }
 
   // Create auditable refund transaction
   const refundRecord: PaymentTransactionRecord = {
@@ -508,7 +502,7 @@ export async function recordRefund(input: RefundPaymentFormData): Promise<Paymen
     updatedAt: now,
   };
 
-  if (isSupabaseServerConfigured()) {
+  if (useSupabase) {
     const { error: refErr } = await supabaseAdmin.from("payments").insert({
       id: refundRecord.id,
       receipt_no: refundRecord.receiptNo,
@@ -540,13 +534,65 @@ export async function recordRefund(input: RefundPaymentFormData): Promise<Paymen
       updated_at: refundRecord.updatedAt,
     });
     if (refErr) {
+      if (refErr.code === "23505") {
+        throw new Error("Duplicate refund receipt detected. Please retry.");
+      }
       throw new Error(`Supabase recordRefund failed: ${refErr.message}`);
     }
-    return refundRecord;
   }
 
-  payments.unshift(refundRecord);
-  await writePaymentsToDisk(payments);
+  // Adjust admissions and students
+  const admissions = await getAdmissions();
+  const admission = admissions.find((a) => a.id === originalPayment.admissionId);
+  if (admission) {
+    const newPaid = Math.max(0, admission.paidAmount - refundAmount);
+    const newPending = Math.min(admission.finalFee, admission.pendingAmount + refundAmount);
+    const newStatus = newPaid === 0 ? "Pending" : "Partial";
+    const updatedTimeline = [
+      {
+        id: `tl-${Date.now()}`,
+        date: now,
+        status: admission.status,
+        title: "Tuition Refund Processed",
+        description: `Refund of ₹${refundAmount.toLocaleString("en-IN")} processed via ${input.refundMethod}. Reason: ${input.refundReason}. Authorized by ${input.authorizedBy}.`,
+        performedBy: input.authorizedBy,
+      },
+      ...(admission.timeline || []),
+    ];
+
+    if (useSupabase) {
+      const { error: admErr } = await supabaseAdmin
+        .from("admissions")
+        .update({
+          paid_amount: newPaid,
+          pending_amount: newPending,
+          payment_status: newStatus,
+          timeline: updatedTimeline as any,
+          updated_at: now,
+        })
+        .eq("id", admission.id);
+      if (admErr) {
+        throw new Error(`Supabase admission refund sync failed: ${admErr.message}`);
+      }
+    } else {
+      admission.paidAmount = newPaid;
+      admission.pendingAmount = newPending;
+      admission.paymentStatus = newStatus;
+      admission.timeline = updatedTimeline;
+      const ADM_FILE = path.join(DATA_DIR, "admissions.json");
+      await fs.writeFile(ADM_FILE, JSON.stringify(admissions, null, 2), "utf-8");
+    }
+
+    // Update student
+    await updateStudent(originalPayment.studentId, {
+      paidAmount: newPaid,
+    });
+  }
+
+  if (!useSupabase) {
+    payments.unshift(refundRecord);
+    await writePaymentsToDisk(payments);
+  }
   return refundRecord;
 }
 
@@ -580,7 +626,7 @@ export async function getInstallmentPlans(): Promise<InstallmentPlan[]> {
     }));
   }
   if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    return [];
+    throw new Error("Supabase server configuration is missing for installments.");
   }
   return await readInstallmentsFromDisk();
 }
@@ -601,7 +647,8 @@ export async function updateInstallmentSchedule(
   planId: string,
   updatedInstallments: { id: string; dueDate: string; amount: number; notes?: string | null }[]
 ): Promise<InstallmentPlan | null> {
-  const plans = await readInstallmentsFromDisk();
+  const useSupabase = isSupabaseServerConfigured();
+  const plans = await getInstallmentPlans();
   const index = plans.findIndex((p) => p.id === planId);
   if (index === -1) return null;
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   getAdmissions,
   createAdmission,
@@ -11,6 +12,11 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
+    const permResult = await requireModulePermission(request, "admissions", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(request.url);
     const search = searchParams.get("search")?.toLowerCase().trim() || "";
     const course = searchParams.get("course") || "All";
@@ -127,6 +133,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const permResult = await requireModulePermission(request, "admissions", "create");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = admissionSchema.safeParse(body);
 

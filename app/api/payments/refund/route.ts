@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { recordRefund } from "@/lib/storage/payments-store";
 import { refundPaymentSchema } from "@/lib/validations/payment";
 
@@ -7,6 +8,11 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
+    const permResult = await requireModulePermission(request, "payments", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = refundPaymentSchema.safeParse(body);
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   getAdmissionById,
   updateAdmission,
@@ -17,6 +18,11 @@ interface Params {
 
 export async function GET(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "admissions", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const admission = await getAdmissionById(params.id);
     if (!admission) {
       return NextResponse.json(
@@ -39,6 +45,11 @@ export async function GET(request: NextRequest, { params }: Params) {
 
 export async function PUT(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "admissions", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = admissionSchema.partial().safeParse(body);
 
@@ -78,6 +89,11 @@ export async function PUT(request: NextRequest, { params }: Params) {
 
 export async function DELETE(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "admissions", "delete");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const success = await deleteAdmission(params.id);
     if (!success) {
       return NextResponse.json(

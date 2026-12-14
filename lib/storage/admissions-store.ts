@@ -89,7 +89,7 @@ export async function getAdmissions(): Promise<AdmissionRecord[]> {
     }));
   }
   if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    return [];
+    throw new Error("Supabase server configuration is missing for admissions.");
   }
   return await readAdmissionsFromDisk();
 }
@@ -142,6 +142,9 @@ export async function getAdmissionById(id: string): Promise<AdmissionRecord | nu
     };
   }
 
+  if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    throw new Error("Supabase server configuration is missing for admissions.");
+  }
   const admissions = await readAdmissionsFromDisk();
   return (
     admissions.find(
@@ -190,7 +193,6 @@ export async function checkDuplicateAdmission(
 
 // Create Admission
 export async function createAdmission(input: AdmissionFormData): Promise<AdmissionRecord> {
-  const admissions = await readAdmissionsFromDisk();
   let studentId = input.studentId;
   let studentName = "";
   let studentCode = "";
@@ -336,11 +338,7 @@ export async function createAdmission(input: AdmissionFormData): Promise<Admissi
     updatedAt: now,
   };
 
-  // 5. If initial status is Approved or Enrolled, update student & batch
-  if (input.status === "Approved" || input.status === "Enrolled") {
-    await syncAdmissionWithStudentAndBatch(newAdmission);
-  }
-
+  // 5. Persist Admission in Supabase (or Disk in local mode) before syncing Student/Batch
   if (isSupabaseServerConfigured()) {
     const { error } = await supabaseAdmin.from("admissions").insert({
       id: newAdmission.id,
@@ -374,11 +372,24 @@ export async function createAdmission(input: AdmissionFormData): Promise<Admissi
       updated_at: newAdmission.updatedAt,
     });
     if (error) {
+      if (error.code === "23505") {
+        throw new Error("Duplicate admission code detected. Please retry.");
+      }
       throw new Error(`Supabase createAdmission failed: ${error.message}`);
     }
+
+    if (input.status === "Approved" || input.status === "Enrolled") {
+      await syncAdmissionWithStudentAndBatch(newAdmission);
+    }
+
     return newAdmission;
   }
 
+  if (input.status === "Approved" || input.status === "Enrolled") {
+    await syncAdmissionWithStudentAndBatch(newAdmission);
+  }
+
+  const admissions = await readAdmissionsFromDisk();
   admissions.unshift(newAdmission);
   await writeAdmissionsToDisk(admissions);
   return newAdmission;

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { updateAdmissionStatus } from "@/lib/storage/admissions-store";
 import { admissionStatusUpdateSchema } from "@/lib/validations/admission";
 
@@ -13,6 +14,11 @@ interface Params {
 
 export async function PATCH(request: NextRequest, { params }: Params) {
   try {
+    const permResult = await requireModulePermission(request, "admissions", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = admissionStatusUpdateSchema.safeParse(body);
 
