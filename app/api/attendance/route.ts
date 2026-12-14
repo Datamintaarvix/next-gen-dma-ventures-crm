@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   getAttendanceRecords,
   getAttendanceKPIs,
@@ -66,6 +67,7 @@ export async function POST(req: NextRequest) {
     }
 
     const { session, isNew } = await saveOrUpdateAttendanceSession(parsed.data);
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

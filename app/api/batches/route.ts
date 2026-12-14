@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   getBatches,
   createBatch,
@@ -102,6 +103,7 @@ export async function POST(request: NextRequest) {
     }
 
     const created = await createBatch(validation.data);
+    revalidatePath("/");
     return NextResponse.json(
       {
         success: true,

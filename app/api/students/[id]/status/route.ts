@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { updateStudentStatus } from "@/lib/storage/students-store";
 import { studentStatusUpdateSchema } from "@/lib/validations/student";
 
@@ -33,6 +34,8 @@ export async function PATCH(request: NextRequest, { params }: Params) {
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

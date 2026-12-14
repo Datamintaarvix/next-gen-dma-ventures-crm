@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { recordRefund } from "@/lib/storage/payments-store";
 import { refundPaymentSchema } from "@/lib/validations/payment";
 
@@ -21,6 +22,7 @@ export async function POST(request: NextRequest) {
     }
 
     const refund = await recordRefund(validation.data);
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

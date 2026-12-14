@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { updateBatchStatus } from "@/lib/storage/batches-store";
 import { batchStatusUpdateSchema } from "@/lib/validations/batch";
 
@@ -35,6 +36,8 @@ export async function PATCH(request: NextRequest, { params }: Params) {
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

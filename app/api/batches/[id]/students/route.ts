@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   assignStudentToBatch,
   transferStudentBatch,
@@ -34,6 +35,7 @@ export async function POST(request: NextRequest, { params }: Params) {
 
     if (transferFromBatchCode) {
       const result = await transferStudentBatch(studentId, params.id, remarks || undefined);
+      revalidatePath("/");
       return NextResponse.json({
         success: true,
         message: `Student transferred from ${result.fromBatchCode} to ${result.toBatch.batchName}`,
@@ -41,6 +43,7 @@ export async function POST(request: NextRequest, { params }: Params) {
       });
     } else {
       const result = await assignStudentToBatch(params.id, studentId, remarks || undefined);
+      revalidatePath("/");
       return NextResponse.json({
         success: true,
         message: `Student successfully enrolled in ${result.batch.batchName}`,
@@ -75,6 +78,8 @@ export async function DELETE(request: NextRequest, { params }: Params) {
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

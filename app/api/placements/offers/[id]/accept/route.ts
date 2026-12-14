@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { acceptPlacementOffer } from "@/lib/storage/placements-store";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +18,8 @@ export async function POST(
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

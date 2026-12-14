@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { requireModulePermission } from "@/lib/auth/server-auth";
 import { createLeadsBulk, getLeads } from "@/lib/storage/leads-store";
 import { syncLeadFollowUp } from "@/lib/services/follow-up-sync";
@@ -229,6 +230,10 @@ export async function POST(req: NextRequest) {
         timestamp: Date.now(),
         payload: responsePayload,
       });
+    }
+
+    if (insertResult.inserted.length > 0) {
+      revalidatePath("/");
     }
 
     return NextResponse.json(responsePayload, { status: 200 });

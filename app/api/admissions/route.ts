@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   getAdmissions,
   createAdmission,
@@ -141,6 +142,7 @@ export async function POST(request: NextRequest) {
     }
 
     const newAdmission = await createAdmission(validation.data);
+    revalidatePath("/");
 
     return NextResponse.json(
       {

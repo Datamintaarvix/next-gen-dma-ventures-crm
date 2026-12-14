@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   getAdmissionById,
   updateAdmission,
@@ -60,6 +61,8 @@ export async function PUT(request: NextRequest, { params }: Params) {
       );
     }
 
+    revalidatePath("/");
+
     return NextResponse.json({
       success: true,
       message: "Admission updated successfully",
@@ -82,6 +85,8 @@ export async function DELETE(request: NextRequest, { params }: Params) {
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

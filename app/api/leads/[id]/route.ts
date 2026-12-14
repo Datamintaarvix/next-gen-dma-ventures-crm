@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { getLeadById, updateLead, deleteLead } from "@/lib/storage/leads-store";
 import { leadSchema } from "@/lib/validations/lead";
 import { syncLeadFollowUp } from "@/lib/services/follow-up-sync";
@@ -52,6 +53,7 @@ export async function PUT(request: NextRequest, { params }: Params) {
     }
 
     await syncLeadFollowUp(updated);
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,
@@ -75,6 +77,8 @@ export async function DELETE(request: NextRequest, { params }: Params) {
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

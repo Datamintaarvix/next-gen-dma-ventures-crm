@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { recordAdmissionPayment } from "@/lib/storage/admissions-store";
 import { addPaymentSchema } from "@/lib/validations/admission";
 
@@ -41,6 +42,8 @@ export async function POST(request: NextRequest, { params }: Params) {
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

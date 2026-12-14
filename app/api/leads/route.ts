@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { getLeads, createLead } from "@/lib/storage/leads-store";
 import { leadSchema } from "@/lib/validations/lead";
 import { syncLeadFollowUp } from "@/lib/services/follow-up-sync";
@@ -78,6 +79,7 @@ export async function POST(request: NextRequest) {
 
     const created = await createLead(validation.data);
     await syncLeadFollowUp(created);
+    revalidatePath("/");
 
     return NextResponse.json(
       {

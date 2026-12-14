@@ -29,6 +29,7 @@ import { getPayments } from "@/lib/storage/payments-store";
 import { getBatches } from "@/lib/storage/batches-store";
 import { getCounsellingSessions } from "@/lib/storage/counselling-store";
 import { readPlacementsFromDisk } from "@/lib/storage/placements-store";
+import { DashboardRefresher } from "@/components/dashboard/dashboard-refresher";
 
 export const dynamic = "force-dynamic";
 
@@ -186,6 +187,7 @@ export default async function DashboardPage() {
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-auto text-xs font-semibold">
+          <DashboardRefresher />
           <Link
             href="/reports"
             className="px-3.5 py-1.5 bg-[#078783] hover:bg-[#066F6C] text-white rounded-lg shadow-sm flex items-center gap-1.5 transition-colors"

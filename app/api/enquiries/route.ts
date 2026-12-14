@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { getEnquiries, createEnquiry } from "@/lib/storage/enquiries-store";
 import { enquirySchema } from "@/lib/validations/enquiry";
 import { syncEnquiryFollowUp } from "@/lib/services/follow-up-sync";
@@ -88,6 +89,7 @@ export async function POST(request: NextRequest) {
 
     const created = await createEnquiry(validation.data);
     await syncEnquiryFollowUp(created);
+    revalidatePath("/");
 
     return NextResponse.json(
       {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { convertEnquiryToLead } from "@/lib/storage/enquiries-store";
 
 interface Params {
@@ -10,6 +11,7 @@ interface Params {
 export async function POST(request: NextRequest, { params }: Params) {
   try {
     const result = await convertEnquiryToLead(params.id);
+    revalidatePath("/");
     return NextResponse.json({
       success: true,
       message: `Enquiry successfully converted to Lead ${result.lead.leadCode}`,

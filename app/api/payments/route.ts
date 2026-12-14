@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   getPayments,
   recordPayment,
@@ -132,6 +133,7 @@ export async function POST(request: NextRequest) {
     }
 
     const newPayment = await recordPayment(validation.data);
+    revalidatePath("/");
 
     return NextResponse.json(
       {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { getOffers, recordPlacementOffer } from "@/lib/storage/placements-store";
 import { recordOfferSchema } from "@/lib/validations/placement";
 
@@ -35,6 +36,7 @@ export async function POST(req: NextRequest) {
     }
 
     const offer = await recordPlacementOffer(parsed.data);
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

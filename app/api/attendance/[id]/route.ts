@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   readAttendanceFromDisk,
   updateAttendanceRecord,
@@ -66,6 +67,8 @@ export async function PUT(
       );
     }
 
+    revalidatePath("/");
+
     return NextResponse.json({
       success: true,
       message: `Updated attendance for ${updated.studentName}`,
@@ -94,6 +97,8 @@ export async function DELETE(
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

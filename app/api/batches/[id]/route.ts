@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   getBatchById,
   updateBatch,
@@ -63,6 +64,8 @@ export async function PUT(request: NextRequest, { params }: Params) {
       );
     }
 
+    revalidatePath("/");
+
     return NextResponse.json({
       success: true,
       message: "Batch updated successfully",
@@ -93,6 +96,8 @@ export async function DELETE(request: NextRequest, { params }: Params) {
         { status: 400 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,
