@@ -18,7 +18,7 @@ import {
   CompanyHiringReportItem,
   ApplicationStatus,
 } from "@/lib/validations/placement";
-import { readStudentsFromDisk } from "@/lib/storage/students-store";
+import { getStudents } from "@/lib/storage/students-store";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DATA_FILE = path.join(DATA_DIR, "placements.json");
@@ -197,7 +197,9 @@ export async function readPlacementsFromDisk(): Promise<PlacementStorageShape> {
       updatedAt: o.updated_at,
     }));
 
-    return { companies, jobs, profiles, applications, offers };
+    const store: PlacementStorageShape = { companies, jobs, profiles, applications, offers };
+    await autoSyncStudentProfiles(store);
+    return store;
   }
 
   if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
@@ -244,23 +246,35 @@ export async function writePlacementsToDisk(store: PlacementStorageShape): Promi
 }
 
 /**
- * Auto-syncs student placement profiles with data/students.json
+ * Auto-syncs student placement profiles with Supabase students (or local fallback in dev)
+ * Preserves all manually entered placement fields on existing profiles.
  */
 async function autoSyncStudentProfiles(store: PlacementStorageShape): Promise<void> {
   try {
-    const students = await readStudentsFromDisk();
-    let hasChanged = false;
+    const students = await getStudents();
+    if (students.length === 0) return;
 
-    students.forEach((s) => {
+    const useSupabase = isSupabaseServerConfigured();
+    const profilesToInsert: StudentPlacementProfile[] = [];
+    const profilesToUpdate: Array<{
+      studentId: string;
+      attendancePercentage: number;
+      placementEligibility: StudentPlacementProfile["placementEligibility"];
+      updatedAt: string;
+    }> = [];
+    let hasDiskChanged = false;
+    const now = new Date().toISOString();
+
+    for (const s of students) {
       const existingProfile = store.profiles.find(
         (p) => p.studentId === s.id || p.studentCode === s.studentCode
       );
 
       const attendance = s.attendancePercentage || 0;
       const isEligible = attendance >= 75;
+      const nextEligibility: "Eligible" | "In Training" = isEligible ? "Eligible" : "In Training";
 
       if (!existingProfile) {
-        // Create initial placement profile
         const newProfile: StudentPlacementProfile = {
           studentId: s.id,
           studentCode: s.studentCode,
@@ -277,7 +291,7 @@ async function autoSyncStudentProfiles(store: PlacementStorageShape): Promise<vo
           linkedinUrl: null,
           githubUrl: null,
           expectedSalaryLPA: 5.0,
-          placementEligibility: isEligible ? "Eligible" : "In Training",
+          placementEligibility: nextEligibility,
           placementStatus: "Seeking Placement",
           totalApplications: 0,
           totalInterviews: 0,
@@ -287,24 +301,89 @@ async function autoSyncStudentProfiles(store: PlacementStorageShape): Promise<vo
           placedSalaryLPA: null,
           placedDate: null,
           notes: !isEligible ? `Attendance is ${attendance}% (<75% required)` : null,
-          updatedAt: new Date().toISOString(),
+          updatedAt: now,
         };
 
         store.profiles.push(newProfile);
-        hasChanged = true;
-      } else {
-        // Update attendance percentage & eligibility if not placed
-        if (existingProfile.attendancePercentage !== attendance) {
-          existingProfile.attendancePercentage = attendance;
-          if (existingProfile.placementStatus !== "Placed") {
-            existingProfile.placementEligibility = isEligible ? "Eligible" : "In Training";
-          }
-          hasChanged = true;
+        profilesToInsert.push(newProfile);
+        hasDiskChanged = true;
+      } else if (existingProfile.attendancePercentage !== attendance) {
+        existingProfile.attendancePercentage = attendance;
+        if (existingProfile.placementStatus !== "Placed") {
+          existingProfile.placementEligibility = nextEligibility;
+        }
+        existingProfile.updatedAt = now;
+        profilesToUpdate.push({
+          studentId: existingProfile.studentId,
+          attendancePercentage: existingProfile.attendancePercentage,
+          placementEligibility: existingProfile.placementEligibility,
+          updatedAt: now,
+        });
+        hasDiskChanged = true;
+      }
+    }
+
+    if (useSupabase) {
+      if (profilesToInsert.length > 0) {
+        const rows = profilesToInsert.map((p) => ({
+          student_id: p.studentId,
+          student_code: p.studentCode,
+          student_name: p.studentName,
+          email: p.email,
+          phone_number: p.phoneNumber,
+          course_name: p.courseName,
+          batch_code: p.batchCode,
+          batch_name: p.batchName,
+          attendance_percentage: p.attendancePercentage,
+          skills: p.skills as any,
+          resume_url: p.resumeUrl,
+          portfolio_url: p.portfolioUrl,
+          linkedin_url: p.linkedinUrl,
+          github_url: p.githubUrl,
+          expected_salary_lpa: p.expectedSalaryLPA,
+          placement_eligibility: p.placementEligibility,
+          placement_status: p.placementStatus,
+          total_applications: p.totalApplications,
+          total_interviews: p.totalInterviews,
+          active_offers_count: p.activeOffersCount,
+          placed_company: p.placedCompany,
+          placed_job_title: p.placedJobTitle,
+          placed_salary_lpa: p.placedSalaryLPA,
+          placed_date: p.placedDate,
+          notes: p.notes,
+          updated_at: p.updatedAt,
+        }));
+
+        const { error: insErr } = await supabaseAdmin
+          .from("placement_profiles")
+          .upsert(rows, { onConflict: "student_id", ignoreDuplicates: true });
+
+        if (insErr) {
+          throw new Error(`Supabase autoSync insert placement_profiles failed: ${insErr.message}`);
         }
       }
-    });
 
-    if (hasChanged) {
+      for (const upd of profilesToUpdate) {
+        const { error: updErr } = await supabaseAdmin
+          .from("placement_profiles")
+          .update({
+            attendance_percentage: upd.attendancePercentage,
+            placement_eligibility: upd.placementEligibility,
+            updated_at: upd.updatedAt,
+          })
+          .eq("student_id", upd.studentId);
+
+        if (updErr) {
+          throw new Error(
+            `Supabase autoSync update placement_profiles failed for ${upd.studentId}: ${updErr.message}`
+          );
+        }
+      }
+    } else if (
+      hasDiskChanged &&
+      process.env.NODE_ENV !== "production" &&
+      !process.env.NEXT_PUBLIC_SUPABASE_URL
+    ) {
       await writePlacementsToDisk(store);
     }
   } catch (err) {

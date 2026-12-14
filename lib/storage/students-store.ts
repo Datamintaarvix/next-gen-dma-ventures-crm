@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import crypto from "crypto";
 import {
   StudentRecord,
   StudentFormData,
@@ -205,19 +206,6 @@ export async function createStudent(input: StudentFormData): Promise<StudentReco
     throw new Error(dupCheck.reason || "Student already exists");
   }
 
-  const students = await readStudentsFromDisk();
-
-  // Generate next student code STU-1001, STU-1002, etc.
-  let nextNum = 1001;
-  students.forEach((s) => {
-    const match = s.studentCode?.match(/STU-(\d+)/);
-    if (match) {
-      const num = parseInt(match[1], 10);
-      if (num >= nextNum) nextNum = num + 1;
-    }
-  });
-
-  const studentCode = `STU-${nextNum}`;
   const batch = studentBatchList.find((b) => b.code === input.batchCode);
   const batchName = batch ? batch.name : input.batchCode;
 
@@ -235,7 +223,7 @@ export async function createStudent(input: StudentFormData): Promise<StudentReco
   const now = new Date().toISOString();
   const todayDateStr = now.split("T")[0];
 
-  const payments = [];
+  const payments: StudentRecord["payments"] = [];
   if (paidAmount > 0) {
     payments.push({
       id: `PAY-${Date.now().toString().slice(-4)}`,
@@ -247,78 +235,139 @@ export async function createStudent(input: StudentFormData): Promise<StudentReco
     });
   }
 
-  // Pick deterministic avatar color
-  const colorIndex = (nextNum - 1001) % AVATAR_COLORS.length;
-  const avatarColor = input.avatarColor || AVATAR_COLORS[colorIndex];
+  const buildStudentRecord = (nextNum: number): StudentRecord => {
+    const studentCode = `STU-${nextNum}`;
+    const colorIndex = Math.max(0, nextNum - 1001) % AVATAR_COLORS.length;
+    const avatarColor = input.avatarColor || AVATAR_COLORS[colorIndex];
 
-  const newStudent: StudentRecord = {
-    ...input,
-    id: Date.now().toString(),
-    studentCode,
-    batchName,
-    avatarColor,
-    totalFee,
-    paidAmount,
-    pendingAmount,
-    paymentStatus,
-    payments,
-    attendancePercentage: 100,
-    totalClasses: 0,
-    attendedClasses: 0,
-    recentAttendance: [],
-    linkedLeadId: input.linkedLeadId || null,
-    linkedLeadCode: input.linkedLeadCode || null,
-    linkedEnquiryId: input.linkedEnquiryId || null,
-    linkedEnquiryCode: input.linkedEnquiryCode || null,
-    notes: input.notes || "",
-    createdAt: now,
-    updatedAt: now,
+    return {
+      ...input,
+      id: `${Date.now()}-${crypto.randomUUID().slice(0, 6)}`,
+      studentCode,
+      batchName,
+      avatarColor,
+      totalFee,
+      paidAmount,
+      pendingAmount,
+      paymentStatus,
+      payments,
+      attendancePercentage: 100,
+      totalClasses: 0,
+      attendedClasses: 0,
+      recentAttendance: [],
+      linkedLeadId: input.linkedLeadId || null,
+      linkedLeadCode: input.linkedLeadCode || null,
+      linkedEnquiryId: input.linkedEnquiryId || null,
+      linkedEnquiryCode: input.linkedEnquiryCode || null,
+      notes: input.notes || "",
+      createdAt: now,
+      updatedAt: now,
+    };
   };
 
   if (isSupabaseServerConfigured()) {
-    const { error } = await supabaseAdmin.from("students").insert({
-      id: newStudent.id,
-      student_code: newStudent.studentCode,
-      full_name: newStudent.fullName,
-      phone_number: newStudent.phoneNumber,
-      email: newStudent.email,
-      date_of_birth: newStudent.dateOfBirth,
-      gender: newStudent.gender,
-      address: newStudent.address,
-      guardian_name: newStudent.guardianName,
-      guardian_phone: newStudent.guardianPhone,
-      guardian_relation: newStudent.guardianRelation,
-      course: newStudent.course,
-      batch_code: newStudent.batchCode,
-      batch_name: newStudent.batchName,
-      admission_date: newStudent.admissionDate,
-      joining_date: newStudent.joiningDate,
-      status: newStudent.status,
-      avatar_color: newStudent.avatarColor || null,
-      photo_url: newStudent.photoUrl || null,
-      total_fee: newStudent.totalFee,
-      paid_amount: newStudent.paidAmount,
-      pending_amount: newStudent.pendingAmount,
-      payment_status: newStudent.paymentStatus,
-      attendance_percentage: newStudent.attendancePercentage,
-      total_classes: newStudent.totalClasses,
-      attended_classes: newStudent.attendedClasses,
-      payments: newStudent.payments as any,
-      recent_attendance: newStudent.recentAttendance as any,
-      linked_lead_id: newStudent.linkedLeadId || null,
-      linked_lead_code: newStudent.linkedLeadCode || null,
-      linked_enquiry_id: newStudent.linkedEnquiryId || null,
-      linked_enquiry_code: newStudent.linkedEnquiryCode || null,
-      notes: newStudent.notes || null,
-      created_at: newStudent.createdAt,
-      updated_at: newStudent.updatedAt,
-    });
-    if (error) {
+    const fetchNextStudentNum = async (): Promise<number> => {
+      const { data: existingCodes, error: codeErr } = await supabaseAdmin
+        .from("students")
+        .select("student_code");
+
+      if (codeErr) {
+        throw new Error(`Supabase createStudent code lookup failed: ${codeErr.message}`);
+      }
+
+      let nextNum = 1001;
+      (existingCodes || []).forEach((row) => {
+        const match = row.student_code?.match(/STU-(\d+)/);
+        if (match) {
+          const num = parseInt(match[1], 10);
+          if (num >= nextNum) nextNum = num + 1;
+        }
+      });
+      return nextNum;
+    };
+
+    const maxRetries = 5;
+    let lastError: any = null;
+
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      const nextNum = await fetchNextStudentNum();
+      const newStudent = buildStudentRecord(nextNum);
+
+      const { error } = await supabaseAdmin.from("students").insert({
+        id: newStudent.id,
+        student_code: newStudent.studentCode,
+        full_name: newStudent.fullName,
+        phone_number: newStudent.phoneNumber,
+        email: newStudent.email,
+        date_of_birth: newStudent.dateOfBirth,
+        gender: newStudent.gender,
+        address: newStudent.address,
+        guardian_name: newStudent.guardianName,
+        guardian_phone: newStudent.guardianPhone,
+        guardian_relation: newStudent.guardianRelation,
+        course: newStudent.course,
+        batch_code: newStudent.batchCode,
+        batch_name: newStudent.batchName,
+        admission_date: newStudent.admissionDate,
+        joining_date: newStudent.joiningDate,
+        status: newStudent.status,
+        avatar_color: newStudent.avatarColor || null,
+        photo_url: newStudent.photoUrl || null,
+        total_fee: newStudent.totalFee,
+        paid_amount: newStudent.paidAmount,
+        pending_amount: newStudent.pendingAmount,
+        payment_status: newStudent.paymentStatus,
+        attendance_percentage: newStudent.attendancePercentage,
+        total_classes: newStudent.totalClasses,
+        attended_classes: newStudent.attendedClasses,
+        payments: newStudent.payments as any,
+        recent_attendance: newStudent.recentAttendance as any,
+        linked_lead_id: newStudent.linkedLeadId || null,
+        linked_lead_code: newStudent.linkedLeadCode || null,
+        linked_enquiry_id: newStudent.linkedEnquiryId || null,
+        linked_enquiry_code: newStudent.linkedEnquiryCode || null,
+        notes: newStudent.notes || null,
+        created_at: newStudent.createdAt,
+        updated_at: newStudent.updatedAt,
+      });
+
+      if (!error) {
+        return newStudent;
+      }
+
+      lastError = error;
+      const errCode = String(error.code || "");
+      const errMsg = String(error.message || "").toLowerCase();
+      const isUniqueViolation =
+        errCode === "23505" ||
+        errMsg.includes("duplicate key") ||
+        errMsg.includes("unique constraint");
+
+      if (isUniqueViolation && attempt < maxRetries - 1) {
+        continue;
+      }
+
       throw new Error(`Supabase createStudent failed: ${error.message}`);
     }
-    return newStudent;
+
+    throw new Error(`Supabase createStudent failed: ${lastError?.message || "Code collision"}`);
   }
 
+  if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    throw new Error("Supabase server configuration is required for student registration.");
+  }
+
+  const students = await readStudentsFromDisk();
+  let nextNum = 1001;
+  students.forEach((s) => {
+    const match = s.studentCode?.match(/STU-(\d+)/);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (num >= nextNum) nextNum = num + 1;
+    }
+  });
+
+  const newStudent = buildStudentRecord(nextNum);
   students.unshift(newStudent);
   await writeStudentsToDisk(students);
   return newStudent;

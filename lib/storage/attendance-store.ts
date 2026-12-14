@@ -10,8 +10,8 @@ import {
   StudentAttendanceProfile,
   BatchAttendanceReport,
 } from "@/lib/validations/attendance";
-import { readStudentsFromDisk, writeStudentsToDisk } from "@/lib/storage/students-store";
-import { readBatchesFromDisk } from "@/lib/storage/batches-store";
+import { getStudents, writeStudentsToDisk } from "@/lib/storage/students-store";
+import { getBatches } from "@/lib/storage/batches-store";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DATA_FILE = path.join(DATA_DIR, "attendance.json");
@@ -219,8 +219,8 @@ export async function getAttendanceRecords(params?: {
  */
 export async function getAttendanceKPIs(filterDate?: string, filterBatch?: string): Promise<AttendanceKPIStats> {
   const store = await readAttendanceFromDisk();
-  const students = await readStudentsFromDisk();
-  const batches = await readBatchesFromDisk();
+  const students = await getStudents();
+  const batches = await getBatches();
 
   const todayStr = filterDate || new Date().toISOString().split("T")[0];
 
@@ -542,17 +542,18 @@ export async function saveOrUpdateAttendanceSession(
 }
 
 /**
- * Synchronize attendance metrics in data/students.json
+ * Synchronize attendance metrics in Supabase public.students (or local students.json in non-Supabase dev)
  */
 export async function syncStudentsAttendanceMetrics(studentIds: string[]): Promise<void> {
   const store = await readAttendanceFromDisk();
-  const students = await readStudentsFromDisk();
+  const students = await getStudents();
+  const useSupabase = isSupabaseServerConfigured();
 
   let hasChanged = false;
 
-  studentIds.forEach((studentId) => {
+  for (const studentId of studentIds) {
     const studentIndex = students.findIndex((s) => s.id === studentId || s.studentCode === studentId);
-    if (studentIndex === -1) return;
+    if (studentIndex === -1) continue;
 
     const student = students[studentIndex];
 
@@ -578,19 +579,44 @@ export async function syncStudentsAttendanceMetrics(studentIds: string[]): Promi
       status: r.status,
     }));
 
-    students[studentIndex] = {
-      ...student,
-      totalClasses,
-      attendedClasses,
-      attendancePercentage,
-      recentAttendance,
-      updatedAt: new Date().toISOString(),
-    };
+    const updatedAt = new Date().toISOString();
 
-    hasChanged = true;
-  });
+    if (useSupabase) {
+      const { error } = await supabaseAdmin
+        .from("students")
+        .update({
+          total_classes: totalClasses,
+          attended_classes: attendedClasses,
+          attendance_percentage: attendancePercentage,
+          recent_attendance: recentAttendance as any,
+          updated_at: updatedAt,
+        })
+        .eq("id", student.id);
 
-  if (hasChanged) {
+      if (error) {
+        throw new Error(
+          `Supabase syncStudentsAttendanceMetrics failed for ${student.studentCode}: ${error.message}`
+        );
+      }
+    } else {
+      students[studentIndex] = {
+        ...student,
+        totalClasses,
+        attendedClasses,
+        attendancePercentage,
+        recentAttendance,
+        updatedAt,
+      };
+      hasChanged = true;
+    }
+  }
+
+  if (
+    !useSupabase &&
+    hasChanged &&
+    process.env.NODE_ENV !== "production" &&
+    !process.env.NEXT_PUBLIC_SUPABASE_URL
+  ) {
     await writeStudentsToDisk(students);
   }
 }
@@ -759,7 +785,7 @@ export async function deleteAttendanceRecord(id: string): Promise<boolean> {
 export async function getStudentAttendanceProfile(
   studentIdentifier: string
 ): Promise<StudentAttendanceProfile | null> {
-  const students = await readStudentsFromDisk();
+  const students = await getStudents();
   const student = students.find(
     (s) => s.id === studentIdentifier || s.studentCode.toLowerCase() === studentIdentifier.toLowerCase()
   );
@@ -827,12 +853,12 @@ export async function getStudentAttendanceProfile(
 export async function getBatchAttendanceReport(
   batchCode: string
 ): Promise<BatchAttendanceReport | null> {
-  const batches = await readBatchesFromDisk();
+  const batches = await getBatches();
   const batch = batches.find((b) => b.batchCode === batchCode || b.id === batchCode);
   if (!batch) return null;
 
   const store = await readAttendanceFromDisk();
-  const students = await readStudentsFromDisk();
+  const students = await getStudents();
 
   const batchSessions = store.sessions.filter((s) => s.batchCode === batch.batchCode);
   const enrolledStudents = students.filter(

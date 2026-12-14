@@ -5,6 +5,7 @@ import {
   getStudentStats,
 } from "@/lib/storage/students-store";
 import { studentSchema } from "@/lib/validations/student";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 
 export async function GET(request: NextRequest) {
   try {
@@ -94,6 +95,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const permResult = await requireModulePermission(request, "students", "create");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await request.json();
     const validation = studentSchema.safeParse(body);
 
