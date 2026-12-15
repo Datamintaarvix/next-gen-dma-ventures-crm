@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import {
   Bell,
   Check,
@@ -19,32 +20,68 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { NotificationRecord, NotificationType } from "@/lib/validations/notification";
+import { useAuth } from "@/lib/auth/auth-context";
+
+function getSafeNotificationHref(linkUrl?: string | null, relatedModule?: string | null): string {
+  if (linkUrl && linkUrl.startsWith("/")) {
+    return linkUrl;
+  }
+  const moduleRoutes: Record<string, string> = {
+    leads: "/leads",
+    enquiries: "/enquiries",
+    "follow-ups": "/follow-ups",
+    admissions: "/admissions",
+    payments: "/payments",
+    counselling: "/counselling",
+    batches: "/batches",
+    attendance: "/attendance",
+    placements: "/placements",
+    staff: "/staff",
+    students: "/students",
+  };
+  return (relatedModule && moduleRoutes[relatedModule]) || "/notifications";
+}
 
 export function NotificationDropdown() {
+  const pathname = usePathname();
+  const { user } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const fetchUnread = async () => {
-    try {
-      const res = await fetch("/api/notifications?limit=5");
-      const data = await res.json();
-      if (data.notifications) {
-        setNotifications(data.notifications);
-      }
-      if (data.kpis) {
-        setUnreadCount(data.kpis.unread || 0);
-      }
-    } catch (err) {
-      console.error("Error fetching header notifications", err);
+  const fetchUnread = useCallback(async () => {
+    if (!user) {
+      setNotifications([]);
+      setUnreadCount(0);
+      return;
     }
-  };
+
+    setIsLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/notifications?limit=5", { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to load notifications");
+      }
+      setNotifications(data.notifications || []);
+      setUnreadCount(data.kpis?.unread || 0);
+    } catch (err: any) {
+      console.error("Error fetching header notifications", err);
+      setErrorMsg(err?.message || "Unable to load notifications");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [user]);
 
   useEffect(() => {
     fetchUnread();
+  }, [fetchUnread, pathname]);
 
+  useEffect(() => {
     // Close on click outside
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -57,25 +94,37 @@ export function NotificationDropdown() {
 
   const handleMarkAsRead = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    setErrorMsg(null);
     try {
-      await fetch(`/api/notifications/${id}`, {
+      const res = await fetch(`/api/notifications/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "read" }),
       });
-      fetchUnread();
-    } catch (err) {
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to mark notification as read");
+      }
+      await fetchUnread();
+    } catch (err: any) {
       console.error("Failed to mark notification as read", err);
+      setErrorMsg(err?.message || "Failed to mark notification as read");
     }
   };
 
   const handleMarkAllAsRead = async (e: React.MouseEvent) => {
     e.stopPropagation();
+    setErrorMsg(null);
     try {
-      await fetch("/api/notifications/read-all", { method: "POST" });
-      fetchUnread();
-    } catch (err) {
+      const res = await fetch("/api/notifications/read-all", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to mark all notifications as read");
+      }
+      await fetchUnread();
+    } catch (err: any) {
       console.error("Failed to mark all notifications as read", err);
+      setErrorMsg(err?.message || "Failed to mark all notifications as read");
     }
   };
 
@@ -162,57 +211,69 @@ export function NotificationDropdown() {
           </div>
 
           {/* List */}
+          {errorMsg && (
+            <div className="px-4 py-2 bg-rose-50 border-b border-rose-100 text-[11px] text-rose-700">
+              {errorMsg}
+            </div>
+          )}
           <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 text-xs">
-            {notifications.slice(0, 5).map((n) => {
-              const isUnread = n.status === "Unread";
-              return (
-                <div
-                  key={n.id}
-                  className={`p-3.5 hover:bg-slate-50 transition flex items-start gap-3 ${
-                    isUnread ? "bg-teal-50/20" : ""
-                  }`}
-                >
-                  <div className="p-2 rounded-lg bg-slate-100 shrink-0 mt-0.5">
-                    {getIcon(n.type)}
-                  </div>
-                  <div className="flex-1 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`font-semibold line-clamp-1 ${
-                          isUnread ? "text-slate-900" : "text-slate-600"
-                        }`}
-                      >
-                        {n.title}
-                      </span>
-                      <span className="text-[10px] text-slate-400 whitespace-nowrap">
-                        {formatRelative(n.createdAt)}
-                      </span>
+            {isLoading && notifications.length === 0 ? (
+              <div className="py-8 text-center text-slate-400 text-xs">
+                Loading notifications...
+              </div>
+            ) : (
+              notifications.slice(0, 5).map((n) => {
+                const isUnread = n.status === "Unread";
+                const safeHref = getSafeNotificationHref(n.linkUrl, n.relatedModule);
+                return (
+                  <div
+                    key={n.id}
+                    className={`p-3.5 hover:bg-slate-50 transition flex items-start gap-3 ${
+                      isUnread ? "bg-teal-50/20" : ""
+                    }`}
+                  >
+                    <div className="p-2 rounded-lg bg-slate-100 shrink-0 mt-0.5">
+                      {getIcon(n.type)}
                     </div>
-                    <p className="text-[11px] text-slate-500 line-clamp-2">{n.message}</p>
-                    <div className="flex items-center justify-between pt-1">
-                      <Link
-                        href={n.linkUrl}
-                        onClick={() => setIsOpen(false)}
-                        className="text-[10px] text-[#078783] font-semibold hover:underline flex items-center gap-0.5"
-                      >
-                        Open Record <ChevronRight className="w-3 h-3" />
-                      </Link>
-                      {isUnread && (
-                        <button
-                          onClick={(e) => handleMarkAsRead(n.id, e)}
-                          className="text-[10px] text-slate-400 hover:text-slate-700 font-medium"
-                          title="Mark read"
+                    <div className="flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`font-semibold line-clamp-1 ${
+                            isUnread ? "text-slate-900" : "text-slate-600"
+                          }`}
                         >
-                          Mark read
-                        </button>
-                      )}
+                          {n.title}
+                        </span>
+                        <span className="text-[10px] text-slate-400 whitespace-nowrap">
+                          {formatRelative(n.createdAt)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 line-clamp-2">{n.message}</p>
+                      <div className="flex items-center justify-between pt-1">
+                        <Link
+                          href={safeHref}
+                          onClick={() => setIsOpen(false)}
+                          className="text-[10px] text-[#078783] font-semibold hover:underline flex items-center gap-0.5"
+                        >
+                          Open Record <ChevronRight className="w-3 h-3" />
+                        </Link>
+                        {isUnread && (
+                          <button
+                            onClick={(e) => handleMarkAsRead(n.id, e)}
+                            className="text-[10px] text-slate-400 hover:text-slate-700 font-medium"
+                            title="Mark read"
+                          >
+                            Mark read
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
 
-            {notifications.length === 0 && (
+            {!isLoading && notifications.length === 0 && (
               <div className="py-8 text-center text-slate-400 text-xs">
                 No new notifications.
               </div>

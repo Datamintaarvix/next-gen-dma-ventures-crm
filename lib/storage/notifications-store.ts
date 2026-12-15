@@ -76,6 +76,64 @@ function notificationToRow(n: NotificationRecord): any {
   };
 }
 
+export interface NotificationActor {
+  isAdmin: boolean;
+  role?: string | null;
+  staffId?: string | null;
+  fullName?: string | null;
+  email?: string | null;
+}
+
+export class NotificationForbiddenError extends Error {
+  constructor(message = "You do not have permission to access this notification.") {
+    super(message);
+    this.name = "NotificationForbiddenError";
+  }
+}
+
+function assertSupabaseOrDevFallback(): void {
+  if (!isSupabaseServerConfigured()) {
+    if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
+      throw new Error("Supabase server configuration is missing for notifications.");
+    }
+  }
+}
+
+export function canActorAccessNotification(
+  n: NotificationRecord,
+  actor?: NotificationActor
+): boolean {
+  if (!actor) return true;
+
+  const recipientName = n.recipientName?.trim() || "";
+  const recipientRole = (n.recipientRole || "All").trim();
+  const hasSpecificRecipient = recipientName.length > 0;
+
+  const actorIdentifiers = [actor.staffId, actor.email, actor.fullName]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .map((v) => v.trim().toLowerCase());
+
+  const matchesRecipientUser =
+    hasSpecificRecipient && actorIdentifiers.includes(recipientName.toLowerCase());
+
+  const roleNorm = recipientRole.toLowerCase();
+  const matchesRole =
+    roleNorm === "" ||
+    roleNorm === "all" ||
+    (Boolean(actor.role) && roleNorm === actor.role!.trim().toLowerCase());
+
+  if (actor.isAdmin) {
+    if (actor.role === "Super Admin") return true;
+    return !hasSpecificRecipient || matchesRecipientUser;
+  }
+
+  if (hasSpecificRecipient) {
+    return matchesRecipientUser;
+  }
+
+  return matchesRole;
+}
+
 export function readNotificationsFromDisk(): NotificationRecord[] {
   return readJsonFile<NotificationRecord[]>(NOTIFICATIONS_FILE, []);
 }
@@ -84,13 +142,16 @@ export function writeNotificationsToDisk(data: NotificationRecord[]): void {
   writeJsonFile(NOTIFICATIONS_FILE, data);
 }
 
-export async function getAllNotifications(filters?: {
-  status?: string;
-  type?: string;
-  priority?: string;
-  search?: string;
-  isImportant?: boolean;
-}): Promise<NotificationRecord[]> {
+export async function getAllNotifications(
+  filters?: {
+    status?: string;
+    type?: string;
+    priority?: string;
+    search?: string;
+    isImportant?: boolean;
+  },
+  actor?: NotificationActor
+): Promise<NotificationRecord[]> {
   let list: NotificationRecord[] = [];
 
   if (isSupabaseServerConfigured()) {
@@ -106,8 +167,13 @@ export async function getAllNotifications(filters?: {
 
     list = (data || []).map(rowToNotification);
   } else {
+    assertSupabaseOrDevFallback();
     list = readNotificationsFromDisk();
     list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  if (actor) {
+    list = list.filter((n) => canActorAccessNotification(n, actor));
   }
 
   if (!filters) return list;
@@ -165,27 +231,12 @@ export async function getNotificationById(id: string): Promise<NotificationRecor
 
     return data ? rowToNotification(data) : null;
   }
+  assertSupabaseOrDevFallback();
   const list = readNotificationsFromDisk();
   return list.find((n) => n.id === id) || null;
 }
 
-export async function getNotificationKPIs(): Promise<NotificationKPIStats> {
-  let list: NotificationRecord[] = [];
-
-  if (isSupabaseServerConfigured()) {
-    const { data, error } = await supabaseAdmin
-      .from("notifications")
-      .select("*");
-
-    if (error) {
-      console.error("Error fetching notification KPIs from Supabase:", error);
-      throw new Error(`Failed to fetch notification KPIs from Supabase: ${error.message}`);
-    }
-    list = (data || []).map(rowToNotification);
-  } else {
-    list = readNotificationsFromDisk();
-  }
-
+export function computeNotificationKPIs(list: NotificationRecord[]): NotificationKPIStats {
   let unread = 0;
   let read = 0;
   let important = 0;
@@ -214,7 +265,23 @@ export async function getNotificationKPIs(): Promise<NotificationKPIStats> {
   };
 }
 
-export async function markAsRead(id: string): Promise<NotificationRecord | null> {
+export async function getNotificationKPIs(
+  actor?: NotificationActor
+): Promise<NotificationKPIStats> {
+  const list = await getAllNotifications(undefined, actor);
+  return computeNotificationKPIs(list);
+}
+
+export async function markAsRead(
+  id: string,
+  actor?: NotificationActor
+): Promise<NotificationRecord | null> {
+  const current = await getNotificationById(id);
+  if (!current) return null;
+  if (!canActorAccessNotification(current, actor)) {
+    throw new NotificationForbiddenError();
+  }
+
   const now = new Date().toISOString();
 
   if (isSupabaseServerConfigured()) {
@@ -223,23 +290,17 @@ export async function markAsRead(id: string): Promise<NotificationRecord | null>
       .update({ status: "Read", read_at: now })
       .eq("id", id)
       .select()
-      .single();
+      .maybeSingle();
 
     if (error) {
       console.error(`Error marking notification ${id} read in Supabase:`, error);
       throw new Error(`Failed to mark notification as read in Supabase: ${error.message}`);
     }
 
-    const updated = rowToNotification(data);
-    const diskList = readNotificationsFromDisk();
-    const idx = diskList.findIndex((n) => n.id === id);
-    if (idx !== -1) {
-      diskList[idx] = updated;
-      writeNotificationsToDisk(diskList);
-    }
-    return updated;
+    return data ? rowToNotification(data) : null;
   }
 
+  assertSupabaseOrDevFallback();
   const list = readNotificationsFromDisk();
   const index = list.findIndex((n) => n.id === id);
   if (index === -1) return null;
@@ -250,30 +311,33 @@ export async function markAsRead(id: string): Promise<NotificationRecord | null>
   return list[index];
 }
 
-export async function markAsUnread(id: string): Promise<NotificationRecord | null> {
+export async function markAsUnread(
+  id: string,
+  actor?: NotificationActor
+): Promise<NotificationRecord | null> {
+  const current = await getNotificationById(id);
+  if (!current) return null;
+  if (!canActorAccessNotification(current, actor)) {
+    throw new NotificationForbiddenError();
+  }
+
   if (isSupabaseServerConfigured()) {
     const { data, error } = await supabaseAdmin
       .from("notifications")
       .update({ status: "Unread", read_at: null })
       .eq("id", id)
       .select()
-      .single();
+      .maybeSingle();
 
     if (error) {
       console.error(`Error marking notification ${id} unread in Supabase:`, error);
       throw new Error(`Failed to mark notification as unread in Supabase: ${error.message}`);
     }
 
-    const updated = rowToNotification(data);
-    const diskList = readNotificationsFromDisk();
-    const idx = diskList.findIndex((n) => n.id === id);
-    if (idx !== -1) {
-      diskList[idx] = updated;
-      writeNotificationsToDisk(diskList);
-    }
-    return updated;
+    return data ? rowToNotification(data) : null;
   }
 
+  assertSupabaseOrDevFallback();
   const list = readNotificationsFromDisk();
   const index = list.findIndex((n) => n.id === id);
   if (index === -1) return null;
@@ -284,37 +348,50 @@ export async function markAsUnread(id: string): Promise<NotificationRecord | nul
   return list[index];
 }
 
-export async function markAllAsRead(): Promise<number> {
+export async function markAllAsRead(actor?: NotificationActor): Promise<number> {
   const now = new Date().toISOString();
 
   if (isSupabaseServerConfigured()) {
+    if (actor) {
+      const accessibleUnread = (await getAllNotifications({ status: "Unread" }, actor)).map(
+        (n) => n.id
+      );
+      if (accessibleUnread.length === 0) return 0;
+
+      const { data, error } = await supabaseAdmin
+        .from("notifications")
+        .update({ status: "Read", read_at: now })
+        .in("id", accessibleUnread)
+        .eq("status", "Unread")
+        .select("id");
+
+      if (error) {
+        console.error("Error marking all notifications read in Supabase:", error);
+        throw new Error(`Failed to mark all notifications as read in Supabase: ${error.message}`);
+      }
+
+      return (data || []).length;
+    }
+
     const { data, error } = await supabaseAdmin
       .from("notifications")
       .update({ status: "Read", read_at: now })
       .eq("status", "Unread")
-      .select();
+      .select("id");
 
     if (error) {
       console.error("Error marking all notifications read in Supabase:", error);
       throw new Error(`Failed to mark all notifications as read in Supabase: ${error.message}`);
     }
 
-    const count = (data || []).length;
-    const diskList = readNotificationsFromDisk();
-    diskList.forEach((n) => {
-      if (n.status === "Unread") {
-        n.status = "Read";
-        n.readAt = now;
-      }
-    });
-    writeNotificationsToDisk(diskList);
-    return count;
+    return (data || []).length;
   }
 
+  assertSupabaseOrDevFallback();
   const list = readNotificationsFromDisk();
   let count = 0;
   list.forEach((n) => {
-    if (n.status === "Unread") {
+    if (n.status === "Unread" && canActorAccessNotification(n, actor)) {
       n.status = "Read";
       n.readAt = now;
       count++;
@@ -327,30 +404,33 @@ export async function markAllAsRead(): Promise<number> {
   return count;
 }
 
-export async function archiveNotification(id: string): Promise<NotificationRecord | null> {
+export async function archiveNotification(
+  id: string,
+  actor?: NotificationActor
+): Promise<NotificationRecord | null> {
+  const current = await getNotificationById(id);
+  if (!current) return null;
+  if (!canActorAccessNotification(current, actor)) {
+    throw new NotificationForbiddenError();
+  }
+
   if (isSupabaseServerConfigured()) {
     const { data, error } = await supabaseAdmin
       .from("notifications")
       .update({ status: "Archived" })
       .eq("id", id)
       .select()
-      .single();
+      .maybeSingle();
 
     if (error) {
       console.error(`Error archiving notification ${id} in Supabase:`, error);
       throw new Error(`Failed to archive notification in Supabase: ${error.message}`);
     }
 
-    const updated = rowToNotification(data);
-    const diskList = readNotificationsFromDisk();
-    const idx = diskList.findIndex((n) => n.id === id);
-    if (idx !== -1) {
-      diskList[idx] = updated;
-      writeNotificationsToDisk(diskList);
-    }
-    return updated;
+    return data ? rowToNotification(data) : null;
   }
 
+  assertSupabaseOrDevFallback();
   const list = readNotificationsFromDisk();
   const index = list.findIndex((n) => n.id === id);
   if (index === -1) return null;
@@ -360,25 +440,32 @@ export async function archiveNotification(id: string): Promise<NotificationRecor
   return list[index];
 }
 
-export async function deleteNotification(id: string): Promise<boolean> {
+export async function deleteNotification(
+  id: string,
+  actor?: NotificationActor
+): Promise<boolean> {
+  const current = await getNotificationById(id);
+  if (!current) return false;
+  if (!canActorAccessNotification(current, actor)) {
+    throw new NotificationForbiddenError();
+  }
+
   if (isSupabaseServerConfigured()) {
     const { data, error } = await supabaseAdmin
       .from("notifications")
       .delete()
       .eq("id", id)
-      .select();
+      .select("id");
 
     if (error) {
       console.error(`Error deleting notification ${id} in Supabase:`, error);
       throw new Error(`Failed to delete notification in Supabase: ${error.message}`);
     }
 
-    const diskList = readNotificationsFromDisk();
-    const filtered = diskList.filter((n) => n.id !== id);
-    writeNotificationsToDisk(filtered);
     return (data || []).length > 0;
   }
 
+  assertSupabaseOrDevFallback();
   const list = readNotificationsFromDisk();
   const filtered = list.filter((n) => n.id !== id);
   if (filtered.length === list.length) return false;
@@ -387,9 +474,15 @@ export async function deleteNotification(id: string): Promise<boolean> {
   return true;
 }
 
-export async function toggleImportant(id: string): Promise<NotificationRecord | null> {
+export async function toggleImportant(
+  id: string,
+  actor?: NotificationActor
+): Promise<NotificationRecord | null> {
   const current = await getNotificationById(id);
   if (!current) return null;
+  if (!canActorAccessNotification(current, actor)) {
+    throw new NotificationForbiddenError();
+  }
 
   const newImportant = !current.isImportant;
 
@@ -399,23 +492,17 @@ export async function toggleImportant(id: string): Promise<NotificationRecord | 
       .update({ is_important: newImportant })
       .eq("id", id)
       .select()
-      .single();
+      .maybeSingle();
 
     if (error) {
       console.error(`Error toggling important for notification ${id} in Supabase:`, error);
       throw new Error(`Failed to update notification in Supabase: ${error.message}`);
     }
 
-    const updated = rowToNotification(data);
-    const diskList = readNotificationsFromDisk();
-    const idx = diskList.findIndex((n) => n.id === id);
-    if (idx !== -1) {
-      diskList[idx] = updated;
-      writeNotificationsToDisk(diskList);
-    }
-    return updated;
+    return data ? rowToNotification(data) : null;
   }
 
+  assertSupabaseOrDevFallback();
   const list = readNotificationsFromDisk();
   const index = list.findIndex((n) => n.id === id);
   if (index === -1) return null;
@@ -426,11 +513,59 @@ export async function toggleImportant(id: string): Promise<NotificationRecord | 
 }
 
 export async function createNotification(data: NotificationFormData): Promise<NotificationRecord> {
-  const list = await getAllNotifications({ status: "All" });
-
-  // Generate ID: NTF-2026-XXX
   let maxId = 100;
-  list.forEach((n) => {
+
+  if (isSupabaseServerConfigured()) {
+    const { data: idRows, error: idErr } = await supabaseAdmin
+      .from("notifications")
+      .select("id");
+
+    if (idErr) {
+      console.error("Error fetching notification IDs from Supabase:", idErr);
+      throw new Error(`Failed to generate notification ID in Supabase: ${idErr.message}`);
+    }
+
+    (idRows || []).forEach((row: { id: string }) => {
+      const match = row.id?.match(/NTF-2026-(\d+)/);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (num > maxId) maxId = num;
+      }
+    });
+
+    const now = new Date().toISOString();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const newId = `NTF-2026-${maxId + 1 + attempt}`;
+      const newNotification: NotificationRecord = {
+        ...data,
+        id: newId,
+        createdAt: now,
+      };
+      const row = notificationToRow(newNotification);
+      const { data: inserted, error } = await supabaseAdmin
+        .from("notifications")
+        .insert(row)
+        .select()
+        .single();
+
+      if (!error) {
+        return rowToNotification(inserted);
+      }
+
+      if (error.code === "23505") {
+        continue;
+      }
+
+      console.error("Error creating notification in Supabase:", error);
+      throw new Error(`Failed to create notification in Supabase: ${error.message}`);
+    }
+
+    throw new Error("Duplicate notification ID collision after retries. Please try again.");
+  }
+
+  assertSupabaseOrDevFallback();
+  const diskList = readNotificationsFromDisk();
+  diskList.forEach((n) => {
     const match = n.id.match(/NTF-2026-(\d+)/);
     if (match) {
       const num = parseInt(match[1], 10);
@@ -440,34 +575,11 @@ export async function createNotification(data: NotificationFormData): Promise<No
 
   const newId = `NTF-2026-${maxId + 1}`;
   const now = new Date().toISOString();
-
   const newNotification: NotificationRecord = {
     ...data,
     id: newId,
     createdAt: now,
   };
-
-  if (isSupabaseServerConfigured()) {
-    const row = notificationToRow(newNotification);
-    const { data: inserted, error } = await supabaseAdmin
-      .from("notifications")
-      .insert(row)
-      .select()
-      .single();
-
-    if (error) {
-      console.error("Error creating notification in Supabase:", error);
-      throw new Error(`Failed to create notification in Supabase: ${error.message}`);
-    }
-
-    const created = rowToNotification(inserted);
-    const diskList = readNotificationsFromDisk();
-    diskList.unshift(created);
-    writeNotificationsToDisk(diskList);
-    return created;
-  }
-
-  const diskList = readNotificationsFromDisk();
   diskList.unshift(newNotification);
   writeJsonFile(NOTIFICATIONS_FILE, diskList);
   return newNotification;
@@ -487,15 +599,13 @@ export async function getNotificationSettings(): Promise<NotificationSettings> {
     }
 
     if (data && data.settings) {
-      const settings = typeof data.settings === "string" ? JSON.parse(data.settings) : data.settings;
-      try {
-        writeJsonFile(SETTINGS_FILE, settings);
-      } catch (e) {
-        console.error("Failed to sync notification settings to fallback disk:", e);
-      }
-      return settings;
+      return typeof data.settings === "string" ? JSON.parse(data.settings) : data.settings;
     }
+
+    return defaultNotificationSettings;
   }
+
+  assertSupabaseOrDevFallback();
   return readJsonFile<NotificationSettings>(SETTINGS_FILE, defaultNotificationSettings);
 }
 
@@ -525,8 +635,11 @@ export async function updateNotificationSettings(
       console.error("Error updating notification settings in Supabase:", error);
       throw new Error(`Failed to update notification settings in Supabase: ${error.message}`);
     }
+
+    return updated;
   }
 
+  assertSupabaseOrDevFallback();
   writeJsonFile(SETTINGS_FILE, updated);
   return updated;
 }

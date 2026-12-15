@@ -40,6 +40,27 @@ interface NotificationItemProps {
   onToggleImportant: (id: string) => void;
 }
 
+const MODULE_DESTINATIONS: Record<string, string> = {
+  leads: "/leads",
+  enquiries: "/enquiries",
+  "follow-ups": "/follow-ups",
+  admissions: "/admissions",
+  payments: "/payments",
+  counselling: "/counselling",
+  batches: "/batches",
+  attendance: "/attendance",
+  placements: "/placements",
+  staff: "/staff",
+  students: "/students",
+};
+
+function getSafeNotificationHref(linkUrl?: string | null, relatedModule?: string | null): string {
+  if (linkUrl && linkUrl.startsWith("/")) {
+    return linkUrl;
+  }
+  return (relatedModule && MODULE_DESTINATIONS[relatedModule]) || "/notifications";
+}
+
 export function NotificationItem({
   notification,
   onMarkRead,
@@ -176,7 +197,7 @@ export function NotificationItem({
           {/* Related Record Link & Recipient Tag */}
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <Link
-              href={notification.linkUrl}
+              href={getSafeNotificationHref(notification.linkUrl, notification.relatedModule)}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50/80 hover:bg-teal-100 border border-teal-200 text-[#078783] font-semibold text-[11px] transition"
             >
               <span>

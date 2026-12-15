@@ -47,11 +47,15 @@ export function NotificationsTab() {
       try {
         const res = await fetch("/api/notifications/settings");
         const json = await res.json();
-        if (json.success && json.data) {
-          setSettings(json.data);
+        if (!res.ok || !json.success) {
+          throw new Error(json.error || "Failed to load notification settings.");
         }
-      } catch (e) {
-        // use fallback defaults
+        const loadedSettings = json.settings || json.data;
+        if (loadedSettings) {
+          setSettings(loadedSettings);
+        }
+      } catch (e: any) {
+        setErrorMsg(e?.message || "Failed to load saved notification settings.");
       } finally {
         setIsLoading(false);
       }

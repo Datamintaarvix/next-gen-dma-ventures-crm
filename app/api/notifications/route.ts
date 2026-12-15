@@ -1,14 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   getAllNotifications,
   getNotificationKPIs,
   createNotification,
+  NotificationActor,
 } from "@/lib/storage/notifications-store";
 import { notificationSchema } from "@/lib/validations/notification";
+import { requireAuth, AuthContextResult } from "@/lib/auth/server-auth";
 
 export const dynamic = "force-dynamic";
 
+function toActor(auth: AuthContextResult): NotificationActor {
+  return {
+    isAdmin: auth.isAdmin,
+    role: auth.role,
+    staffId: auth.staff?.id || null,
+    fullName: auth.staff?.fullName || null,
+    email: auth.staff?.email || auth.user?.email || null,
+  };
+}
+
 export async function GET(req: NextRequest) {
+  const authResult = await requireAuth(req);
+  if (authResult instanceof NextResponse) return authResult;
+  const actor = toActor(authResult.auth);
+
   try {
     const { searchParams } = new URL(req.url);
     const status = searchParams.get("status") || "All";
@@ -17,18 +34,21 @@ export async function GET(req: NextRequest) {
     const search = searchParams.get("search") || undefined;
     const limit = searchParams.get("limit") ? parseInt(searchParams.get("limit")!, 10) : undefined;
 
-    let list = await getAllNotifications({
-      status,
-      type,
-      priority,
-      search,
-    });
+    let list = await getAllNotifications(
+      {
+        status,
+        type,
+        priority,
+        search,
+      },
+      actor
+    );
 
     if (limit && limit > 0) {
       list = list.slice(0, limit);
     }
 
-    const kpis = await getNotificationKPIs();
+    const kpis = await getNotificationKPIs(actor);
 
     return NextResponse.json({
       success: true,
@@ -46,11 +66,24 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const authResult = await requireAuth(req);
+  if (authResult instanceof NextResponse) return authResult;
+  const { auth } = authResult;
+
   try {
     const body = await req.json();
     const validatedData = notificationSchema.parse(body);
 
-    const created = await createNotification(validatedData);
+    const payload = auth.isAdmin
+      ? validatedData
+      : {
+          ...validatedData,
+          recipientRole: auth.role || "All",
+          recipientName: auth.staff?.fullName || auth.user?.email || null,
+        };
+
+    const created = await createNotification(payload);
+    revalidatePath("/");
 
     return NextResponse.json(
       {
