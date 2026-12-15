@@ -12,6 +12,7 @@ import {
 } from "@/lib/validations/placement";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { getIndiaTodayStr } from "@/lib/utils";
 import {
   X,
   Loader2,
@@ -70,8 +71,8 @@ export function ScheduleInterviewModal({
       setFeedback(interviewToFeedback.feedback || "");
     } else {
       setRoundName(interviewRoundEnum[0]);
-      const defaultDate = new Date();
-      defaultDate.setDate(defaultDate.getDate() + 3);
+      const [y, m, d] = getIndiaTodayStr().split("-").map(Number);
+      const defaultDate = new Date(Date.UTC(y, m - 1, d + 3));
       setInterviewDate(defaultDate.toISOString().split("T")[0]);
       setInterviewTime("11:30 AM");
       setInterviewMode("Virtual (Google Meet)");

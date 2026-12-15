@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { recordInterviewFeedback } from "@/lib/storage/placements-store";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -7,6 +9,9 @@ export async function PUT(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const authResult = await requireModulePermission(req, "placements", "edit");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const { id } = await params;
     const body = await req.json();
@@ -33,6 +38,8 @@ export async function PUT(
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

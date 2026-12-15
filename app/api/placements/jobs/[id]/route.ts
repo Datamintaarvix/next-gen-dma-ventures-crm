@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   getJobById,
   updateJob,
@@ -8,9 +10,12 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const authResult = await requireModulePermission(req, "placements", "view");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const { id } = await params;
     const job = await getJobById(id);
@@ -33,6 +38,9 @@ export async function PUT(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const authResult = await requireModulePermission(req, "placements", "edit");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const { id } = await params;
     const body = await req.json();
@@ -42,6 +50,7 @@ export async function PUT(
     if (!updated) {
       return NextResponse.json({ success: false, error: "Job not found" }, { status: 404 });
     }
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,
@@ -58,9 +67,12 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const authResult = await requireModulePermission(req, "placements", "delete");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const { id } = await params;
     const deleted = await deleteJob(id);
@@ -68,6 +80,7 @@ export async function DELETE(
     if (!deleted) {
       return NextResponse.json({ success: false, error: "Job not found" }, { status: 404 });
     }
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

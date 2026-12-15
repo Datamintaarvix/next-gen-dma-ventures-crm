@@ -19,6 +19,7 @@ import {
   ApplicationStatus,
 } from "@/lib/validations/placement";
 import { getStudents } from "@/lib/storage/students-store";
+import { getIndiaTodayStr } from "@/lib/utils";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DATA_FILE = path.join(DATA_DIR, "placements.json");
@@ -203,13 +204,7 @@ export async function readPlacementsFromDisk(): Promise<PlacementStorageShape> {
   }
 
   if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    return {
-      companies: [],
-      jobs: [],
-      profiles: [],
-      applications: [],
-      offers: [],
-    };
+    throw new Error("Supabase server configuration is missing for placements.");
   }
 
   await ensureDataFile();
@@ -466,8 +461,12 @@ export async function createCompany(input: CompanyFormData): Promise<CompanyReco
       updated_at: newCompany.updatedAt,
     });
     if (error) {
+      if (error.code === "23505") {
+        throw new Error("Duplicate company record detected. Please retry.");
+      }
       throw new Error(`Supabase createCompany failed: ${error.message}`);
     }
+    return newCompany;
   }
 
   store.companies.unshift(newCompany);
@@ -528,22 +527,49 @@ export async function updateCompany(
     });
 
     if (isSupabaseServerConfigured()) {
-      await supabaseAdmin.from("placement_jobs").update({ company_name: input.name! }).eq("company_id", id);
-      await supabaseAdmin.from("placement_applications").update({ company_name: input.name! }).eq("company_id", id);
-      await supabaseAdmin.from("placement_offers").update({ company_name: input.name! }).eq("company_name", current.name);
+      const { error: jobNameErr } = await supabaseAdmin
+        .from("placement_jobs")
+        .update({ company_name: input.name! })
+        .eq("company_id", id);
+      if (jobNameErr) {
+        throw new Error(`Supabase updateCompany jobs sync failed: ${jobNameErr.message}`);
+      }
+
+      const { error: appNameErr } = await supabaseAdmin
+        .from("placement_applications")
+        .update({ company_name: input.name! })
+        .eq("company_id", id);
+      if (appNameErr) {
+        throw new Error(`Supabase updateCompany applications sync failed: ${appNameErr.message}`);
+      }
+
+      const { error: ofrNameErr } = await supabaseAdmin
+        .from("placement_offers")
+        .update({ company_name: input.name! })
+        .eq("company_name", current.name);
+      if (ofrNameErr) {
+        throw new Error(`Supabase updateCompany offers sync failed: ${ofrNameErr.message}`);
+      }
     }
   }
 
-  await writePlacementsToDisk(store);
+  if (!isSupabaseServerConfigured()) {
+    await writePlacementsToDisk(store);
+  }
   return updated;
 }
 
 export async function deleteCompany(id: string): Promise<boolean> {
   if (isSupabaseServerConfigured()) {
-    const { error } = await supabaseAdmin.from("placement_companies").delete().eq("id", id);
+    const { data, error } = await supabaseAdmin
+      .from("placement_companies")
+      .delete()
+      .eq("id", id)
+      .select("id");
     if (error) {
       throw new Error(`Supabase deleteCompany failed: ${error.message}`);
     }
+    return (data || []).length > 0;
   }
 
   const store = await readPlacementsFromDisk();
@@ -657,7 +683,12 @@ export async function createJob(input: JobOpportunityFormData): Promise<JobOppor
       created_at: newJob.createdAt,
       updated_at: newJob.updatedAt,
     });
-    if (jobErr) throw new Error(`Supabase createJob failed: ${jobErr.message}`);
+    if (jobErr) {
+      if (jobErr.code === "23505") {
+        throw new Error("Duplicate job opportunity ID detected. Please retry.");
+      }
+      throw new Error(`Supabase createJob failed: ${jobErr.message}`);
+    }
   }
 
   store.jobs.unshift(newJob);
@@ -667,13 +698,21 @@ export async function createJob(input: JobOpportunityFormData): Promise<JobOppor
   if (comp) {
     comp.activeOpportunitiesCount++;
     if (isSupabaseServerConfigured()) {
-      await supabaseAdmin.from("placement_companies").update({
-        active_opportunities_count: comp.activeOpportunitiesCount,
-      }).eq("id", comp.id);
+      const { error: compErr } = await supabaseAdmin
+        .from("placement_companies")
+        .update({
+          active_opportunities_count: comp.activeOpportunitiesCount,
+        })
+        .eq("id", comp.id);
+      if (compErr) {
+        throw new Error(`Supabase createJob company count sync failed: ${compErr.message}`);
+      }
     }
   }
 
-  await writePlacementsToDisk(store);
+  if (!isSupabaseServerConfigured()) {
+    await writePlacementsToDisk(store);
+  }
   return newJob;
 }
 
@@ -721,6 +760,7 @@ export async function updateJob(
 
     const { error: updErr } = await supabaseAdmin.from("placement_jobs").update(updatePayload).eq("id", id);
     if (updErr) throw new Error(`Supabase updateJob failed: ${updErr.message}`);
+    return updated;
   }
 
   store.jobs[index] = updated;
@@ -729,14 +769,20 @@ export async function updateJob(
 }
 
 export async function deleteJob(id: string): Promise<boolean> {
-  if (isSupabaseServerConfigured()) {
-    const { error: delErr } = await supabaseAdmin.from("placement_jobs").delete().eq("id", id);
-    if (delErr) throw new Error(`Supabase deleteJob failed: ${delErr.message}`);
-  }
-
+  const useSupabase = isSupabaseServerConfigured();
   const store = await readPlacementsFromDisk();
   const job = store.jobs.find((j) => j.id === id);
   if (!job) return false;
+
+  if (useSupabase) {
+    const { data, error: delErr } = await supabaseAdmin
+      .from("placement_jobs")
+      .delete()
+      .eq("id", id)
+      .select("id");
+    if (delErr) throw new Error(`Supabase deleteJob failed: ${delErr.message}`);
+    if ((data || []).length === 0) return false;
+  }
 
   store.jobs = store.jobs.filter((j) => j.id !== id);
 
@@ -744,14 +790,22 @@ export async function deleteJob(id: string): Promise<boolean> {
   const comp = store.companies.find((c) => c.id === job.companyId);
   if (comp && comp.activeOpportunitiesCount > 0) {
     comp.activeOpportunitiesCount--;
-    if (isSupabaseServerConfigured()) {
-      await supabaseAdmin.from("placement_companies").update({
-        active_opportunities_count: comp.activeOpportunitiesCount,
-      }).eq("id", comp.id);
+    if (useSupabase) {
+      const { error: compErr } = await supabaseAdmin
+        .from("placement_companies")
+        .update({
+          active_opportunities_count: comp.activeOpportunitiesCount,
+        })
+        .eq("id", comp.id);
+      if (compErr) {
+        throw new Error(`Supabase deleteJob company count sync failed: ${compErr.message}`);
+      }
     }
   }
 
-  await writePlacementsToDisk(store);
+  if (!useSupabase) {
+    await writePlacementsToDisk(store);
+  }
   return true;
 }
 
@@ -857,6 +911,7 @@ export async function updateStudentPlacementProfile(
     if (profErr) {
       throw new Error(`Supabase updateStudentPlacementProfile failed: ${profErr.message}`);
     }
+    return updated;
   }
 
   store.profiles[index] = updated;
@@ -956,7 +1011,7 @@ export async function applyStudentToJob(
 
   const id = `APP-2026-${maxNum + 1}`;
   const now = new Date().toISOString();
-  const todayStr = now.split("T")[0];
+  const todayStr = getIndiaTodayStr();
 
   const newApp: PlacementApplicationRecord = {
     id,
@@ -1013,16 +1068,35 @@ export async function applyStudentToJob(
       created_at: newApp.createdAt,
       updated_at: newApp.updatedAt,
     });
-    if (appErr) throw new Error(`Supabase applyStudentToJob failed: ${appErr.message}`);
+    if (appErr) {
+      if (appErr.code === "23505") {
+        throw new Error("Duplicate placement application ID detected. Please retry.");
+      }
+      throw new Error(`Supabase applyStudentToJob failed: ${appErr.message}`);
+    }
 
-    await supabaseAdmin.from("placement_jobs").update({
-      total_applications: job.totalApplications,
-    }).eq("id", job.id);
+    const { error: jobUpdErr } = await supabaseAdmin
+      .from("placement_jobs")
+      .update({
+        total_applications: job.totalApplications,
+      })
+      .eq("id", job.id);
+    if (jobUpdErr) {
+      throw new Error(`Supabase applyStudentToJob job sync failed: ${jobUpdErr.message}`);
+    }
 
-    await supabaseAdmin.from("placement_profiles").update({
-      total_applications: profile.totalApplications,
-      updated_at: now,
-    }).eq("student_id", profile.studentId);
+    const { error: profUpdErr } = await supabaseAdmin
+      .from("placement_profiles")
+      .update({
+        total_applications: profile.totalApplications,
+        updated_at: now,
+      })
+      .eq("student_id", profile.studentId);
+    if (profUpdErr) {
+      throw new Error(`Supabase applyStudentToJob profile sync failed: ${profUpdErr.message}`);
+    }
+
+    return newApp;
   }
 
   await writePlacementsToDisk(store);
@@ -1086,19 +1160,33 @@ export async function scheduleInterview(
   }
 
   if (isSupabaseServerConfigured()) {
-    await supabaseAdmin.from("placement_applications").update({
-      status: app.status,
-      interviews: app.interviews as any,
-      updated_at: now,
-    }).eq("id", app.id);
+    const { error: appUpdErr } = await supabaseAdmin
+      .from("placement_applications")
+      .update({
+        status: app.status,
+        interviews: app.interviews as any,
+        updated_at: now,
+      })
+      .eq("id", app.id);
+    if (appUpdErr) {
+      throw new Error(`Supabase scheduleInterview application sync failed: ${appUpdErr.message}`);
+    }
 
     if (profile) {
-      await supabaseAdmin.from("placement_profiles").update({
-        total_interviews: profile.totalInterviews,
-        placement_status: profile.placementStatus,
-        updated_at: now,
-      }).eq("student_id", profile.studentId);
+      const { error: profUpdErr } = await supabaseAdmin
+        .from("placement_profiles")
+        .update({
+          total_interviews: profile.totalInterviews,
+          placement_status: profile.placementStatus,
+          updated_at: now,
+        })
+        .eq("student_id", profile.studentId);
+      if (profUpdErr) {
+        throw new Error(`Supabase scheduleInterview profile sync failed: ${profUpdErr.message}`);
+      }
     }
+
+    return newInterview;
   }
 
   await writePlacementsToDisk(store);
@@ -1141,14 +1229,21 @@ export async function recordInterviewFeedback(
     if (isSupabaseServerConfigured()) {
       for (const app of store.applications) {
         if (app.interviews.some((i) => i.id === interviewId)) {
-          await supabaseAdmin.from("placement_applications").update({
-            status: app.status,
-            interviews: app.interviews as any,
-            updated_at: now,
-          }).eq("id", app.id);
+          const { error: fbErr } = await supabaseAdmin
+            .from("placement_applications")
+            .update({
+              status: app.status,
+              interviews: app.interviews as any,
+              updated_at: now,
+            })
+            .eq("id", app.id);
+          if (fbErr) {
+            throw new Error(`Supabase recordInterviewFeedback failed: ${fbErr.message}`);
+          }
           break;
         }
       }
+      return foundInterview;
     }
     await writePlacementsToDisk(store);
   }
@@ -1214,7 +1309,7 @@ export async function recordPlacementOffer(
     companyName: app.companyName,
     jobTitle: app.jobTitle,
     offeredSalaryDisplay,
-    acceptanceDate: input.status === "Accepted" ? now.split("T")[0] : null,
+    acceptanceDate: input.status === "Accepted" ? getIndiaTodayStr() : null,
     createdAt: now,
     updatedAt: now,
   };
@@ -1274,41 +1369,71 @@ export async function recordPlacementOffer(
       created_at: newOffer.createdAt,
       updated_at: newOffer.updatedAt,
     });
-    if (ofrErr) throw new Error(`Supabase recordPlacementOffer failed: ${ofrErr.message}`);
+    if (ofrErr) {
+      if (ofrErr.code === "23505") {
+        throw new Error("Duplicate placement offer ID detected. Please retry.");
+      }
+      throw new Error(`Supabase recordPlacementOffer failed: ${ofrErr.message}`);
+    }
 
     if (profile) {
-      await supabaseAdmin.from("placement_profiles").update({
-        active_offers_count: profile.activeOffersCount,
-        placement_status: profile.placementStatus,
-        placement_eligibility: profile.placementEligibility,
-        placed_company: profile.placedCompany || null,
-        placed_job_title: profile.placedJobTitle || null,
-        placed_salary_lpa: profile.placedSalaryLPA || null,
-        placed_date: profile.placedDate || null,
-        updated_at: now,
-      }).eq("student_id", profile.studentId);
+      const { error: profErr } = await supabaseAdmin
+        .from("placement_profiles")
+        .update({
+          active_offers_count: profile.activeOffersCount,
+          placement_status: profile.placementStatus,
+          placement_eligibility: profile.placementEligibility,
+          placed_company: profile.placedCompany || null,
+          placed_job_title: profile.placedJobTitle || null,
+          placed_salary_lpa: profile.placedSalaryLPA || null,
+          placed_date: profile.placedDate || null,
+          updated_at: now,
+        })
+        .eq("student_id", profile.studentId);
+      if (profErr) {
+        throw new Error(`Supabase recordPlacementOffer profile sync failed: ${profErr.message}`);
+      }
     }
 
     if (input.status === "Accepted") {
-      await supabaseAdmin.from("placement_applications").update({
-        status: "Selected",
-        updated_at: now,
-      }).eq("id", app.id);
-      if (job) {
-        await supabaseAdmin.from("placement_jobs").update({
-          filled_openings: job.filledOpenings,
-          selected_count: job.selectedCount,
+      const { error: appErr } = await supabaseAdmin
+        .from("placement_applications")
+        .update({
+          status: "Selected",
           updated_at: now,
-        }).eq("id", job.id);
+        })
+        .eq("id", app.id);
+      if (appErr) {
+        throw new Error(`Supabase recordPlacementOffer application sync failed: ${appErr.message}`);
+      }
+      if (job) {
+        const { error: jobErr } = await supabaseAdmin
+          .from("placement_jobs")
+          .update({
+            filled_openings: job.filledOpenings,
+            selected_count: job.selectedCount,
+            updated_at: now,
+          })
+          .eq("id", job.id);
+        if (jobErr) {
+          throw new Error(`Supabase recordPlacementOffer job sync failed: ${jobErr.message}`);
+        }
       }
       const comp = store.companies.find((c) => c.name === app.companyName);
       if (comp) {
-        await supabaseAdmin.from("placement_companies").update({
-          total_hired_count: comp.totalHiredCount,
-          updated_at: now,
-        }).eq("id", comp.id);
+        const { error: compErr } = await supabaseAdmin
+          .from("placement_companies")
+          .update({
+            total_hired_count: comp.totalHiredCount,
+            updated_at: now,
+          })
+          .eq("id", comp.id);
+        if (compErr) {
+          throw new Error(`Supabase recordPlacementOffer company sync failed: ${compErr.message}`);
+        }
       }
     }
+    return newOffer;
   }
 
   await writePlacementsToDisk(store);
@@ -1325,7 +1450,7 @@ export async function acceptPlacementOffer(offerId: string): Promise<PlacementOf
 
   const now = new Date().toISOString();
   offer.status = "Accepted";
-  offer.acceptanceDate = now.split("T")[0];
+  offer.acceptanceDate = getIndiaTodayStr();
   offer.updatedAt = now;
 
   // Update student profile
@@ -1360,45 +1485,77 @@ export async function acceptPlacementOffer(offerId: string): Promise<PlacementOf
   }
 
   if (isSupabaseServerConfigured()) {
-    await supabaseAdmin.from("placement_offers").update({
-      status: "Accepted",
-      acceptance_date: offer.acceptanceDate,
-      updated_at: now,
-    }).eq("id", offerId);
+    const { error: ofrErr } = await supabaseAdmin
+      .from("placement_offers")
+      .update({
+        status: "Accepted",
+        acceptance_date: offer.acceptanceDate,
+        updated_at: now,
+      })
+      .eq("id", offerId);
+    if (ofrErr) {
+      throw new Error(`Supabase acceptPlacementOffer failed: ${ofrErr.message}`);
+    }
 
     if (profile) {
-      await supabaseAdmin.from("placement_profiles").update({
-        placement_status: "Placed",
-        placement_eligibility: "Placed",
-        placed_company: offer.companyName,
-        placed_job_title: offer.jobTitle,
-        placed_salary_lpa: offer.offeredSalaryLPA,
-        placed_date: offer.offerDate,
-        updated_at: now,
-      }).eq("student_id", profile.studentId);
+      const { error: profErr } = await supabaseAdmin
+        .from("placement_profiles")
+        .update({
+          placement_status: "Placed",
+          placement_eligibility: "Placed",
+          placed_company: offer.companyName,
+          placed_job_title: offer.jobTitle,
+          placed_salary_lpa: offer.offeredSalaryLPA,
+          placed_date: offer.offerDate,
+          updated_at: now,
+        })
+        .eq("student_id", profile.studentId);
+      if (profErr) {
+        throw new Error(`Supabase acceptPlacementOffer profile sync failed: ${profErr.message}`);
+      }
     }
 
     if (app) {
-      await supabaseAdmin.from("placement_applications").update({
-        status: "Selected",
-        updated_at: now,
-      }).eq("id", app.id);
+      const { error: appErr } = await supabaseAdmin
+        .from("placement_applications")
+        .update({
+          status: "Selected",
+          updated_at: now,
+        })
+        .eq("id", app.id);
+      if (appErr) {
+        throw new Error(`Supabase acceptPlacementOffer application sync failed: ${appErr.message}`);
+      }
     }
 
     if (job) {
-      await supabaseAdmin.from("placement_jobs").update({
-        filled_openings: job.filledOpenings,
-        selected_count: job.selectedCount,
-        updated_at: now,
-      }).eq("id", job.id);
+      const { error: jobErr } = await supabaseAdmin
+        .from("placement_jobs")
+        .update({
+          filled_openings: job.filledOpenings,
+          selected_count: job.selectedCount,
+          updated_at: now,
+        })
+        .eq("id", job.id);
+      if (jobErr) {
+        throw new Error(`Supabase acceptPlacementOffer job sync failed: ${jobErr.message}`);
+      }
     }
 
     if (comp) {
-      await supabaseAdmin.from("placement_companies").update({
-        total_hired_count: comp.totalHiredCount,
-        updated_at: now,
-      }).eq("id", comp.id);
+      const { error: compErr } = await supabaseAdmin
+        .from("placement_companies")
+        .update({
+          total_hired_count: comp.totalHiredCount,
+          updated_at: now,
+        })
+        .eq("id", comp.id);
+      if (compErr) {
+        throw new Error(`Supabase acceptPlacementOffer company sync failed: ${compErr.message}`);
+      }
     }
+
+    return offer;
   }
 
   await writePlacementsToDisk(store);

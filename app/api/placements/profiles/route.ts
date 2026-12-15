@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getPlacementProfiles } from "@/lib/storage/placements-store";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
+  const authResult = await requireModulePermission(req, "placements", "view");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search") || undefined;

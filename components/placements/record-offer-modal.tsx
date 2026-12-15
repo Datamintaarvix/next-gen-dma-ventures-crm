@@ -10,6 +10,7 @@ import {
 } from "@/lib/validations/placement";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { getIndiaTodayStr } from "@/lib/utils";
 import {
   X,
   Loader2,
@@ -56,10 +57,10 @@ export function RecordOfferModal({
     if (isOpen) {
       setApplicationId(initialApplicationId || (applications.length > 0 ? applications[0].id : ""));
       setOfferedSalaryLPA(6.0);
-      const today = new Date().toISOString().split("T")[0];
+      const today = getIndiaTodayStr();
       setOfferDate(today);
-      const join = new Date();
-      join.setDate(join.getDate() + 14);
+      const [y, m, d] = today.split("-").map(Number);
+      const join = new Date(Date.UTC(y, m - 1, d + 14));
       setJoiningDate(join.toISOString().split("T")[0]);
       setOfferLetterRef(`DMA/OFFER/2026/${Math.floor(100 + Math.random() * 900)}`);
       setStatus("Offer Extended");

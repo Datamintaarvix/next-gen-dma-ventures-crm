@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { getCompanies, createCompany } from "@/lib/storage/placements-store";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { companySchema } from "@/lib/validations/placement";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
+  const authResult = await requireModulePermission(req, "placements", "view");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search") || undefined;
@@ -27,6 +32,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const authResult = await requireModulePermission(req, "placements", "create");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const body = await req.json();
     const parsed = companySchema.safeParse(body);
@@ -40,6 +48,7 @@ export async function POST(req: NextRequest) {
     }
 
     const company = await createCompany(parsed.data);
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

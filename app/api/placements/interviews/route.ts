@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { scheduleInterview } from "@/lib/storage/placements-store";
 import { scheduleInterviewSchema } from "@/lib/validations/placement";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  const authResult = await requireModulePermission(req, "placements", "create");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const body = await req.json();
     const parsed = scheduleInterviewSchema.safeParse(body);
@@ -18,6 +23,7 @@ export async function POST(req: NextRequest) {
     }
 
     const interview = await scheduleInterview(parsed.data);
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

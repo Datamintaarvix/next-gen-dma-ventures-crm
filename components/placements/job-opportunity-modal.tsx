@@ -17,6 +17,7 @@ import {
 } from "@/lib/courses";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { getIndiaTodayStr } from "@/lib/utils";
 import {
   X,
   Loader2,
@@ -120,8 +121,8 @@ export function JobOpportunityModal({
       setSalaryMinLPA(4.5);
       setSalaryMaxLPA(6.5);
       setJobLocation("Bengaluru (Hybrid)");
-      const defaultDeadline = new Date();
-      defaultDeadline.setDate(defaultDeadline.getDate() + 30);
+      const [y, m, d] = getIndiaTodayStr().split("-").map(Number);
+      const defaultDeadline = new Date(Date.UTC(y, m - 1, d + 30));
       setApplicationDeadline(defaultDeadline.toISOString().split("T")[0]);
       setStatus("Open");
     }

@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readPlacementsFromDisk } from "@/lib/storage/placements-store";
+import { requireModulePermission } from "@/lib/auth/server-auth";
+import { getIndiaTodayStr } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
+  const authResult = await requireModulePermission(req, "placements", "export");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const { searchParams } = new URL(req.url);
     const type = searchParams.get("type") || "profiles"; // profiles | jobs | companies | offers
@@ -56,7 +61,7 @@ export async function GET(req: NextRequest) {
         );
       });
       csvContent = rows.join("\r\n");
-      filename = `Placement_Offers_${new Date().toISOString().split("T")[0]}.csv`;
+      filename = `Placement_Offers_${getIndiaTodayStr()}.csv`;
     } else {
       // Default: Student Placement Profiles
       const headers = [
@@ -99,7 +104,7 @@ export async function GET(req: NextRequest) {
         );
       });
       csvContent = rows.join("\r\n");
-      filename = `Student_Placements_Report_${new Date().toISOString().split("T")[0]}.csv`;
+      filename = `Student_Placements_Report_${getIndiaTodayStr()}.csv`;
     }
 
     return new NextResponse(csvContent, {

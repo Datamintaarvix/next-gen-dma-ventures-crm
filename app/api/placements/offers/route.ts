@@ -2,10 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { getOffers, recordPlacementOffer } from "@/lib/storage/placements-store";
 import { recordOfferSchema } from "@/lib/validations/placement";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(_req: NextRequest) {
+export async function GET(req: NextRequest) {
+  const authResult = await requireModulePermission(req, "placements", "view");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const offers = await getOffers();
     return NextResponse.json({
@@ -23,6 +27,9 @@ export async function GET(_req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const authResult = await requireModulePermission(req, "placements", "create");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const body = await req.json();
     const parsed = recordOfferSchema.safeParse(body);
