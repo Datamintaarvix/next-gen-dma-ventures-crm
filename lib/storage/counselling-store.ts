@@ -9,8 +9,9 @@ import {
   CounsellorPerformanceStat,
   SessionStatus,
 } from "@/lib/validations/counselling";
-import { readAdmissionsFromDisk } from "@/lib/storage/admissions-store";
-import { readFollowUpsFromDisk, writeFollowUpsToDisk, createFollowUp } from "@/lib/storage/follow-ups-store";
+import { getAdmissions } from "@/lib/storage/admissions-store";
+import { getFollowUps, createFollowUp } from "@/lib/storage/follow-ups-store";
+import { getIndiaTodayStr } from "@/lib/utils";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DATA_FILE = path.join(DATA_DIR, "counselling.json");
@@ -68,7 +69,7 @@ export async function readCounsellingFromDisk(): Promise<CounsellingSessionRecor
   }
 
   if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    return [];
+    throw new Error("Supabase server configuration is missing for counselling.");
   }
 
   await ensureDataFile();
@@ -197,8 +198,8 @@ export async function getCounsellingSessions(params?: {
   }
 
   if (dateRange && dateRange !== "All") {
-    const todayStr = "2026-11-18"; // Reference simulation date
-    const today = new Date(todayStr);
+    const todayStr = getIndiaTodayStr();
+    const today = new Date(`${todayStr}T00:00:00.000Z`);
 
     if (dateRange === "Today") {
       result = result.filter((r) => r.counsellingDate === todayStr);
@@ -206,23 +207,23 @@ export async function getCounsellingSessions(params?: {
       result = result.filter((r) => r.counsellingDate >= todayStr && (r.status === "Scheduled" || r.status === "Confirmed"));
     } else if (dateRange === "Yesterday") {
       const y = new Date(today);
-      y.setDate(y.getDate() - 1);
+      y.setUTCDate(y.getUTCDate() - 1);
       const yStr = y.toISOString().split("T")[0];
       result = result.filter((r) => r.counsellingDate === yStr);
     } else if (dateRange === "This Week") {
       const weekStart = new Date(today);
-      const day = weekStart.getDay();
-      const diff = weekStart.getDate() - day + (day === 0 ? -6 : 1);
-      weekStart.setDate(diff);
+      const day = weekStart.getUTCDay();
+      const diff = weekStart.getUTCDate() - day + (day === 0 ? -6 : 1);
+      weekStart.setUTCDate(diff);
       const weekStartStr = weekStart.toISOString().split("T")[0];
 
       const weekEnd = new Date(weekStart);
-      weekEnd.setDate(weekEnd.getDate() + 6);
+      weekEnd.setUTCDate(weekEnd.getUTCDate() + 6);
       const weekEndStr = weekEnd.toISOString().split("T")[0];
 
       result = result.filter((r) => r.counsellingDate >= weekStartStr && r.counsellingDate <= weekEndStr);
     } else if (dateRange === "This Month") {
-      const prefix = todayStr.slice(0, 7); // "2026-11"
+      const prefix = todayStr.slice(0, 7);
       result = result.filter((r) => r.counsellingDate.startsWith(prefix));
     }
   }
@@ -293,7 +294,7 @@ export async function createCounsellingSession(
   const now = new Date().toISOString();
 
   // Check if person is already admitted
-  const admissions = await readAdmissionsFromDisk();
+  const admissions = await getAdmissions();
   const matchingAdmission = admissions.find(
     (a) =>
       a.studentName.toLowerCase() === input.personName.toLowerCase() ||
@@ -351,8 +352,12 @@ export async function createCounsellingSession(
       updated_at: newSession.updatedAt,
     });
     if (error) {
+      if (error.code === "23505") {
+        throw new Error("Duplicate counselling session code detected. Please retry.");
+      }
       throw new Error(`Supabase createCounsellingSession failed: ${error.message}`);
     }
+    return newSession;
   }
 
   records.unshift(newSession);
@@ -440,6 +445,7 @@ export async function updateCounsellingSession(
     if (error) {
       throw new Error(`Supabase updateCounsellingSession failed: ${error.message}`);
     }
+    return updated;
   }
 
   await writeCounsellingToDisk(records);
@@ -464,7 +470,7 @@ export async function completeCounsellingSession(
   const now = new Date().toISOString();
 
   // Cross check if student has admission
-  const admissions = await readAdmissionsFromDisk();
+  const admissions = await getAdmissions();
   const matchingAdmission = admissions.find(
     (a) =>
       a.studentName.toLowerCase() === current.personName.toLowerCase() ||
@@ -476,7 +482,7 @@ export async function completeCounsellingSession(
   // Create linked follow-up if requested and recommendedFollowUpDate is set
   if (input.createFollowUp && input.recommendedFollowUpDate) {
     try {
-      const followUps = await readFollowUpsFromDisk();
+      const followUps = await getFollowUps();
       // Check duplicate
       const duplicateFollowUp = followUps.find(
         (f) =>
@@ -558,6 +564,7 @@ export async function completeCounsellingSession(
     if (error) {
       throw new Error(`Supabase completeCounsellingSession failed: ${error.message}`);
     }
+    return { session: updated, createdFollowUpId: linkedFollowUpId || undefined };
   }
 
   await writeCounsellingToDisk(records);
@@ -649,8 +656,9 @@ export async function rescheduleCounsellingSession(
       })
       .or(`id.eq.${id},session_code.eq.${id}`);
     if (error) {
-      throw new Error(`Supabase updateCounsellingSession failed: ${error.message}`);
+      throw new Error(`Supabase rescheduleCounsellingSession failed: ${error.message}`);
     }
+    return updated;
   }
 
   await writeCounsellingToDisk(records);
@@ -718,8 +726,9 @@ export async function cancelCounsellingSession(
       })
       .or(`id.eq.${id},session_code.eq.${id}`);
     if (error) {
-      throw new Error(`Supabase updateCounsellingSession failed: ${error.message}`);
+      throw new Error(`Supabase cancelCounsellingSession failed: ${error.message}`);
     }
+    return updated;
   }
 
   await writeCounsellingToDisk(records);
@@ -731,13 +740,15 @@ export async function cancelCounsellingSession(
  */
 export async function deleteCounsellingSession(id: string): Promise<boolean> {
   if (isSupabaseServerConfigured()) {
-    const { error } = await supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from("counselling_sessions")
       .delete()
-      .or(`id.eq.${id},session_code.eq.${id}`);
+      .or(`id.eq.${id},session_code.eq.${id}`)
+      .select("id");
     if (error) {
       throw new Error(`Supabase deleteCounsellingSession failed: ${error.message}`);
     }
+    return (data || []).length > 0;
   }
 
   const records = await readCounsellingFromDisk();
@@ -782,7 +793,7 @@ export async function getCounsellingKPIs(
     records = records.filter((r) => r.assignedCounsellor === filterCounsellor);
   }
 
-  const todayStr = filterDate || "2026-11-18";
+  const todayStr = filterDate || getIndiaTodayStr();
 
   const totalSessions = records.length;
   const todaySessions = records.filter((r) => r.counsellingDate === todayStr).length;
@@ -817,7 +828,6 @@ export async function getCounsellorPerformanceReports(): Promise<{
   convertedSessions: CounsellingSessionRecord[];
 }> {
   const records = await readCounsellingFromDisk();
-  const admissions = await readAdmissionsFromDisk();
 
   const counsellorMap = new Map<string, CounsellorPerformanceStat>();
 

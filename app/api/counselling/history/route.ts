@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { getCounsellingHistory } from "@/lib/storage/counselling-store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
+    const permResult = await requireModulePermission(req, "counselling", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(req.url);
     const personName = searchParams.get("personName") || "";
     const contactNumber = searchParams.get("contactNumber") || undefined;

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
+import { getIndiaTodayStr } from "@/lib/utils";
 import {
   CounsellingSessionRecord,
   CounsellingKPIStats,
@@ -84,7 +85,8 @@ export default function CounsellingPage() {
   const [selectedStatus, setSelectedStatus] = useState("All");
   const [selectedSessionType, setSelectedSessionType] = useState("All");
   const [dateRange, setDateRange] = useState("All");
-  const [specificDate, setSpecificDate] = useState("2026-11-18");
+  const todayStr = getIndiaTodayStr();
+  const [specificDate, setSpecificDate] = useState(todayStr);
   const [sortBy, setSortBy] = useState<"date" | "name" | "counsellor" | "status">("date");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
 
@@ -143,7 +145,7 @@ export default function CounsellingPage() {
       if (selectedStatus !== "All") params.set("status", selectedStatus);
       if (selectedSessionType !== "All") params.set("sessionType", selectedSessionType);
       if (dateRange !== "All") params.set("dateRange", dateRange);
-      if (specificDate && specificDate !== "2026-11-18") params.set("date", specificDate);
+      if (specificDate && specificDate !== todayStr) params.set("date", specificDate);
       params.set("sortBy", sortBy);
       params.set("sortOrder", sortOrder);
       params.set("includeStats", "true");

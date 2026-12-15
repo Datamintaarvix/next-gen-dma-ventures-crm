@@ -13,6 +13,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { CounsellingKPIStats } from "@/lib/validations/counselling";
+import { getIndiaTodayStr } from "@/lib/utils";
 
 interface CounsellingKPIsProps {
   stats: CounsellingKPIStats;
@@ -130,10 +131,10 @@ export function CounsellingKPIs({
               onChange={(e) => onDateChange(e.target.value)}
               className="h-8.5 px-2.5 text-xs md:text-sm rounded-lg border border-[#E2ECEB] bg-slate-50 hover:bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#078783]/30"
             />
-            {selectedDate !== "2026-11-18" && (
+            {selectedDate !== getIndiaTodayStr() && (
               <button
                 type="button"
-                onClick={() => onDateChange("2026-11-18")}
+                onClick={() => onDateChange(getIndiaTodayStr())}
                 className="text-xs text-[#078783] hover:underline font-medium"
               >
                 Reset

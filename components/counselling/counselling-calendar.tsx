@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo } from "react";
+import { getIndiaTodayStr } from "@/lib/utils";
 import { CounsellingSessionRecord } from "@/lib/validations/counselling";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -38,10 +39,15 @@ export function CounsellingCalendar({
   onCancelSession,
 }: CounsellingCalendarProps) {
   const [viewMode, setViewMode] = useState<CalendarViewMode>("weekly");
-  // Reference date: 2026-11-18
-  const [currentDate, setCurrentDate] = useState(new Date("2026-11-18T00:00:00"));
+  const todayStr = getIndiaTodayStr();
+  const [currentDate, setCurrentDate] = useState(() => new Date(`${todayStr}T00:00:00`));
 
-  const todayStr = "2026-11-18";
+  const formatLocalYmd = (d: Date) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  };
 
   const getStatusBadgeStyle = (status: string) => {
     switch (status) {
@@ -90,7 +96,7 @@ export function CounsellingCalendar({
   };
 
   const handleToday = () => {
-    setCurrentDate(new Date("2026-11-18T00:00:00"));
+    setCurrentDate(new Date(`${getIndiaTodayStr()}T00:00:00`));
   };
 
   // Week view dates calculation
@@ -128,7 +134,7 @@ export function CounsellingCalendar({
       days.push({
         date: d,
         isCurrentMonth: false,
-        dateStr: d.toISOString().split("T")[0],
+        dateStr: formatLocalYmd(d),
       });
     }
 
@@ -138,7 +144,7 @@ export function CounsellingCalendar({
       days.push({
         date: d,
         isCurrentMonth: true,
-        dateStr: d.toISOString().split("T")[0],
+        dateStr: formatLocalYmd(d),
       });
     }
 
@@ -150,7 +156,7 @@ export function CounsellingCalendar({
         days.push({
           date: d,
           isCurrentMonth: false,
-          dateStr: d.toISOString().split("T")[0],
+          dateStr: formatLocalYmd(d),
         });
       }
     }
@@ -263,7 +269,7 @@ export function CounsellingCalendar({
         {viewMode === "daily" && (
           <div className="space-y-4">
             {(() => {
-              const dateStr = currentDate.toISOString().split("T")[0];
+              const dateStr = formatLocalYmd(currentDate);
               const daySessions = sessions.filter((s) => s.counsellingDate === dateStr);
 
               if (daySessions.length === 0) {
@@ -352,7 +358,7 @@ export function CounsellingCalendar({
         {viewMode === "weekly" && (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-7 gap-2.5">
             {weekDays.map((day) => {
-              const dateStr = day.toISOString().split("T")[0];
+              const dateStr = formatLocalYmd(day);
               const isToday = dateStr === todayStr;
               const daySessions = sessions.filter((s) => s.counsellingDate === dateStr);
 

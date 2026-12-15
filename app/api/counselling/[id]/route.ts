@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   getCounsellingSessionById,
   updateCounsellingSession,
@@ -8,10 +10,15 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const permResult = await requireModulePermission(req, "counselling", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { id } = await params;
     const session = await getCounsellingSessionById(id);
 
@@ -37,6 +44,11 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const permResult = await requireModulePermission(req, "counselling", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { id } = await params;
     const body = await req.json();
 
@@ -48,6 +60,8 @@ export async function PUT(
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,
@@ -64,10 +78,15 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const permResult = await requireModulePermission(req, "counselling", "delete");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { id } = await params;
     const deleted = await deleteCounsellingSession(id);
 
@@ -77,6 +96,8 @@ export async function DELETE(
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

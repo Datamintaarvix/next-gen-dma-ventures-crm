@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { cancelCounsellingSession } from "@/lib/storage/counselling-store";
 
 export const dynamic = "force-dynamic";
@@ -8,6 +10,11 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const permResult = await requireModulePermission(req, "counselling", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { id } = await params;
     const body = await req.json();
 
@@ -27,6 +34,8 @@ export async function POST(
         { status: 404 }
       );
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

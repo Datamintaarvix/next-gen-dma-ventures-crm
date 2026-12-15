@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   getCounsellingSessions,
   getCounsellingKPIs,
@@ -10,6 +12,11 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
+    const permResult = await requireModulePermission(req, "counselling", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search") || undefined;
     const counsellor = searchParams.get("counsellor") || undefined;
@@ -54,6 +61,11 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const permResult = await requireModulePermission(req, "counselling", "create");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const body = await req.json();
     const parsed = scheduleCounsellingSchema.safeParse(body);
 
@@ -66,6 +78,7 @@ export async function POST(req: NextRequest) {
     }
 
     const session = await createCounsellingSession(parsed.data, body.operatorName);
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

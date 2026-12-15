@@ -15,6 +15,7 @@ import {
 import { CourseSelect } from "@/components/courses/course-select";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { getIndiaTodayStr } from "@/lib/utils";
 import {
   X,
   Loader2,
@@ -57,7 +58,7 @@ export function ScheduleCounsellingModal({
   initialCounsellor,
   initialDate,
 }: ScheduleCounsellingModalProps) {
-  const todayStr = useMemo(() => new Date().toISOString().split("T")[0], []);
+  const todayStr = useMemo(() => getIndiaTodayStr(), []);
 
   const [participantType, setParticipantType] = useState<ParticipantType>("Lead");
   const [selectedEntityId, setSelectedEntityId] = useState<string>("");
@@ -71,7 +72,7 @@ export function ScheduleCounsellingModal({
     initialCounsellor || ""
   );
   const [counsellingDate, setCounsellingDate] = useState<string>(
-    initialDate || new Date().toISOString().split("T")[0]
+    initialDate || getIndiaTodayStr()
   );
   const [startTime, setStartTime] = useState<string>("10:00 AM");
   const [endTime, setEndTime] = useState<string>("10:45 AM");

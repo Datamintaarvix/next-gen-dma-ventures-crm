@@ -62,8 +62,8 @@ export function CompleteSessionModal({
       if (session.recommendedFollowUpDate) {
         setRecommendedFollowUpDate(session.recommendedFollowUpDate);
       } else {
-        const d = new Date(session.counsellingDate);
-        d.setDate(d.getDate() + 5);
+        const [y, m, day] = session.counsellingDate.split("-").map(Number);
+        const d = new Date(Date.UTC(y, m - 1, day + 5));
         setRecommendedFollowUpDate(d.toISOString().split("T")[0]);
       }
 
