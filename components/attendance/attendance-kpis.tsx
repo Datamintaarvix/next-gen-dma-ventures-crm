@@ -12,6 +12,7 @@ import {
   GraduationCap,
 } from "lucide-react";
 import { AttendanceKPIStats } from "@/lib/validations/attendance";
+import { getIndiaTodayStr } from "@/lib/utils";
 
 interface AttendanceKPIsProps {
   stats: AttendanceKPIStats;
@@ -130,10 +131,10 @@ export function AttendanceKPIs({
               onChange={(e) => onDateChange(e.target.value)}
               className="h-8.5 px-2.5 text-xs md:text-sm rounded-lg border border-[#E2ECEB] bg-slate-50 hover:bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#078783]/30"
             />
-            {selectedDate !== new Date().toISOString().split("T")[0] && (
+            {selectedDate !== getIndiaTodayStr() && (
               <button
                 type="button"
-                onClick={() => onDateChange(new Date().toISOString().split("T")[0])}
+                onClick={() => onDateChange(getIndiaTodayStr())}
                 className="text-xs text-[#078783] hover:underline font-medium"
               >
                 Reset to Today

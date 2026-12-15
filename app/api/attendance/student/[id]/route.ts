@@ -1,13 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { getStudentAttendanceProfile } from "@/lib/storage/attendance-store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const permResult = await requireModulePermission(req, "attendance", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { id } = await params;
     const profile = await getStudentAttendanceProfile(id);
 

@@ -14,6 +14,7 @@ import {
 } from "@/lib/courses";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { getIndiaTodayStr } from "@/lib/utils";
 import {
   X,
   Loader2,
@@ -71,7 +72,7 @@ export function MarkAttendanceModal({
   preSelectedBatchCode,
   preSelectedDate,
 }: MarkAttendanceModalProps) {
-  const todayStr = useMemo(() => new Date().toISOString().split("T")[0], []);
+  const todayStr = useMemo(() => getIndiaTodayStr(), []);
 
   const [selectedCourse, setSelectedCourse] = useState<string>("");
   const [selectedBatchCode, setSelectedBatchCode] = useState<string>("");

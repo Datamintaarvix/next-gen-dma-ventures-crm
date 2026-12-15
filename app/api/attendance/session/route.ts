@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { getSessionByBatchAndDate } from "@/lib/storage/attendance-store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
+    const permResult = await requireModulePermission(req, "attendance", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(req.url);
     const batchCode = searchParams.get("batchCode");
     const date = searchParams.get("date");

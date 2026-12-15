@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import {
   readAttendanceFromDisk,
   updateAttendanceRecord,
@@ -10,10 +11,15 @@ import { AttendanceStatus, attendanceStatusEnum } from "@/lib/validations/attend
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const permResult = await requireModulePermission(req, "attendance", "view");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { id } = await params;
     const { records } = await readAttendanceFromDisk();
     const record = records.find((r) => r.id === id);
@@ -40,6 +46,11 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const permResult = await requireModulePermission(req, "attendance", "edit");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { id } = await params;
     const body = await req.json();
 
@@ -84,10 +95,15 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const permResult = await requireModulePermission(req, "attendance", "delete");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { id } = await params;
     const deleted = await deleteAttendanceRecord(id);
 

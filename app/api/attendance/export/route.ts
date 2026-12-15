@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireModulePermission } from "@/lib/auth/server-auth";
 import { getAttendanceRecords } from "@/lib/storage/attendance-store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
+    const permResult = await requireModulePermission(req, "attendance", "export");
+    if (permResult instanceof NextResponse) {
+      return permResult;
+    }
+
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search") || undefined;
     const course = searchParams.get("course") || undefined;

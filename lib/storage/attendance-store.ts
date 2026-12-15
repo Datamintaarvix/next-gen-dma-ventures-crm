@@ -12,6 +12,7 @@ import {
 } from "@/lib/validations/attendance";
 import { getStudents, writeStudentsToDisk } from "@/lib/storage/students-store";
 import { getBatches } from "@/lib/storage/batches-store";
+import { getIndiaTodayStr } from "@/lib/utils";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DATA_FILE = path.join(DATA_DIR, "attendance.json");
@@ -91,7 +92,7 @@ export async function readAttendanceFromDisk(): Promise<AttendanceStorageShape> 
   }
 
   if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    return { sessions: [], records: [] };
+    throw new Error("Supabase server configuration is missing for attendance.");
   }
 
   await ensureDataFile();
@@ -170,23 +171,23 @@ export async function getAttendanceRecords(params?: {
     result = result.filter((r) => r.date === date);
   }
 
-  // Date range filter
+  // Date range filter (India Standard Time)
   if (dateRange && dateRange !== "All") {
-    const todayStr = new Date().toISOString().split("T")[0];
-    const today = new Date(todayStr);
+    const todayStr = getIndiaTodayStr();
+    const today = new Date(`${todayStr}T00:00:00.000Z`);
 
     if (dateRange === "Today") {
       result = result.filter((r) => r.date === todayStr);
     } else if (dateRange === "Yesterday") {
       const yesterday = new Date(today);
-      yesterday.setDate(yesterday.getDate() - 1);
+      yesterday.setUTCDate(yesterday.getUTCDate() - 1);
       const yStr = yesterday.toISOString().split("T")[0];
       result = result.filter((r) => r.date === yStr);
     } else if (dateRange === "This Week") {
       const weekStart = new Date(today);
-      const day = weekStart.getDay();
-      const diff = weekStart.getDate() - day + (day === 0 ? -6 : 1);
-      weekStart.setDate(diff);
+      const day = weekStart.getUTCDay();
+      const diff = weekStart.getUTCDate() - day + (day === 0 ? -6 : 1);
+      weekStart.setUTCDate(diff);
       const weekStartStr = weekStart.toISOString().split("T")[0];
       result = result.filter((r) => r.date >= weekStartStr && r.date <= todayStr);
     } else if (dateRange === "This Month") {
@@ -222,7 +223,7 @@ export async function getAttendanceKPIs(filterDate?: string, filterBatch?: strin
   const students = await getStudents();
   const batches = await getBatches();
 
-  const todayStr = filterDate || new Date().toISOString().split("T")[0];
+  const todayStr = filterDate || getIndiaTodayStr();
 
   let relevantStudents = students.filter((s) => s.status !== "Dropped");
   if (filterBatch && filterBatch !== "All") {
@@ -434,7 +435,9 @@ export async function saveOrUpdateAttendanceSession(
       if (recsErr) throw new Error(`Supabase saveAttendanceRecords failed: ${recsErr.message}`);
     }
 
-    await writeAttendanceToDisk(store);
+    if (!isSupabaseServerConfigured()) {
+      await writeAttendanceToDisk(store);
+    }
     await syncStudentsAttendanceMetrics(input.records.map((r) => r.studentId));
 
     return { session: updatedSession, isNew: false };
@@ -534,7 +537,9 @@ export async function saveOrUpdateAttendanceSession(
       if (recsErr) throw new Error(`Supabase createAttendanceRecords failed: ${recsErr.message}`);
     }
 
-    await writeAttendanceToDisk(store);
+    if (!isSupabaseServerConfigured()) {
+      await writeAttendanceToDisk(store);
+    }
     await syncStudentsAttendanceMetrics(input.records.map((r) => r.studentId));
 
     return { session: newSession, isNew: true };
@@ -701,7 +706,7 @@ export async function updateAttendanceRecord(
 
     if (sessionIndex !== -1) {
       const session = store.sessions[sessionIndex];
-      await supabaseAdmin
+      const { error: sessErr } = await supabaseAdmin
         .from("attendance_sessions")
         .update({
           present_count: session.presentCount,
@@ -713,10 +718,15 @@ export async function updateAttendanceRecord(
           updated_at: now,
         })
         .eq("id", current.sessionId);
+      if (sessErr) {
+        throw new Error(`Supabase updateAttendanceRecord session sync failed: ${sessErr.message}`);
+      }
     }
   }
 
-  await writeAttendanceToDisk(store);
+  if (!isSupabaseServerConfigured()) {
+    await writeAttendanceToDisk(store);
+  }
   await syncStudentsAttendanceMetrics([current.studentId]);
 
   return updated;
@@ -726,6 +736,7 @@ export async function updateAttendanceRecord(
  * Delete a single attendance record
  */
 export async function deleteAttendanceRecord(id: string): Promise<boolean> {
+  const useSupabase = isSupabaseServerConfigured();
   const store = await readAttendanceFromDisk();
   const record = store.records.find((r) => r.id === id);
   if (!record) return false;
@@ -736,14 +747,14 @@ export async function deleteAttendanceRecord(id: string): Promise<boolean> {
   // Remove from records
   store.records = store.records.filter((r) => r.id !== id);
 
-  if (isSupabaseServerConfigured()) {
+  if (useSupabase) {
     const { error: delErr } = await supabaseAdmin.from("attendance_records").delete().eq("id", id);
     if (delErr) {
       throw new Error(`Supabase deleteAttendanceRecord failed: ${delErr.message}`);
     }
   }
 
-  // Update session
+  // Recalculate session totals from remaining records
   const sessionIndex = store.sessions.findIndex((s) => s.id === sessionId);
   if (sessionIndex !== -1) {
     const session = store.sessions[sessionIndex];
@@ -771,9 +782,31 @@ export async function deleteAttendanceRecord(id: string): Promise<boolean> {
         ? Math.round(((presentCount + lateCount) / session.totalStudents) * 100)
         : 100;
     session.updatedAt = new Date().toISOString();
+
+    if (useSupabase) {
+      const { error: sessErr } = await supabaseAdmin
+        .from("attendance_sessions")
+        .update({
+          total_students: session.totalStudents,
+          present_count: session.presentCount,
+          absent_count: session.absentCount,
+          late_count: session.lateCount,
+          excused_count: session.excusedCount,
+          attendance_percentage: session.attendancePercentage,
+          records: session.records as any,
+          updated_at: session.updatedAt,
+        })
+        .eq("id", session.id);
+
+      if (sessErr) {
+        throw new Error(`Supabase deleteAttendanceRecord session sync failed: ${sessErr.message}`);
+      }
+    }
   }
 
-  await writeAttendanceToDisk(store);
+  if (!useSupabase) {
+    await writeAttendanceToDisk(store);
+  }
   await syncStudentsAttendanceMetrics([studentId]);
 
   return true;
