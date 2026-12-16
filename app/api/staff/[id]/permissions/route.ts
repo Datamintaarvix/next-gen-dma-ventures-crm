@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { getStaffById, updateStaffPermissions } from "@/lib/storage/staff-store";
 import { StaffPermissions } from "@/lib/validations/staff";
 import { requireAdmin } from "@/lib/auth/server-auth";
@@ -37,11 +38,19 @@ export async function PUT(
       );
     }
 
+    if (targetStaff.role === "Admin" && actingStaff?.role !== "Super Admin") {
+      return NextResponse.json(
+        { success: false, error: "Security Policy: Only a verified Super Admin can modify an Administrator's permissions." },
+        { status: 403 }
+      );
+    }
+
     const updated = await updateStaffPermissions(
       params.id,
       body.permissions as StaffPermissions,
       actingStaff?.fullName || "Admin"
     );
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

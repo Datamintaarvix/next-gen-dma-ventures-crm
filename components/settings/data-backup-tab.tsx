@@ -23,9 +23,11 @@ interface DataBackupTabProps {
   initialHealth: DatabaseHealthStats;
 }
 
+type ClientBackupRecord = BackupRecord & { backupContent?: string };
+
 export function DataBackupTab({ initialHealth }: DataBackupTabProps) {
   const [health, setHealth] = useState<DatabaseHealthStats>(initialHealth);
-  const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [backups, setBackups] = useState<ClientBackupRecord[]>([]);
   const [isLoadingBackups, setIsLoadingBackups] = useState(true);
   const [isCreatingBackup, setIsCreatingBackup] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -35,16 +37,31 @@ export function DataBackupTab({ initialHealth }: DataBackupTabProps) {
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
   const [confirmInput, setConfirmInput] = useState("");
 
+  const triggerJsonDownload = (fileName: string, content: string) => {
+    const blob = new Blob([content], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   const fetchBackups = async () => {
     setIsLoadingBackups(true);
     try {
       const res = await fetch("/api/settings/backup");
       const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to load backup history.");
+      }
+      if (Array.isArray(json.data) && json.data.length > 0) {
         setBackups(json.data);
       }
-    } catch {
-      // ignore
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to load backup history.");
     } finally {
       setIsLoadingBackups(false);
     }
@@ -62,19 +79,26 @@ export function DataBackupTab({ initialHealth }: DataBackupTabProps) {
       const res = await fetch("/api/settings/backup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          adminUser: "Rajesh Khanna (Super Admin)",
-          adminEmail: "rajesh.khanna@nextgendma.com",
-        }),
+        body: JSON.stringify({}),
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to create database backup.");
       }
 
-      setSuccessMsg(`Verified database snapshot "${json.backup.fileName}" created successfully (${json.backup.fileSizeFormatted}).`);
+      if (json.backupContent && json.backup?.fileName) {
+        triggerJsonDownload(json.backup.fileName, json.backupContent);
+        const createdItem: ClientBackupRecord = {
+          ...json.backup,
+          backupContent: json.backupContent,
+        };
+        setBackups((prev) => [createdItem, ...prev]);
+      } else {
+        fetchBackups();
+      }
+
+      setSuccessMsg(`Verified database snapshot "${json.backup.fileName}" created and downloaded (${json.backup.fileSizeFormatted}).`);
       setTimeout(() => setSuccessMsg(null), 5000);
-      fetchBackups();
     } catch (err: any) {
       setErrorMsg(err.message);
       setTimeout(() => setErrorMsg(null), 5000);
@@ -83,7 +107,11 @@ export function DataBackupTab({ initialHealth }: DataBackupTabProps) {
     }
   };
 
-  const handleDownloadBackup = (b: BackupRecord) => {
+  const handleDownloadBackup = (b: ClientBackupRecord) => {
+    if (b.backupContent) {
+      triggerJsonDownload(b.fileName, b.backupContent);
+      return;
+    }
     window.open(`/api/settings/backup/${encodeURIComponent(b.fileName)}`, "_blank");
   };
 

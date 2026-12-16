@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   getBackupList,
   createRealDatabaseBackup,
@@ -32,22 +33,20 @@ export async function POST(request: NextRequest) {
     if (adminAuth instanceof NextResponse) return adminAuth;
 
     const actingStaff = adminAuth.auth.staff;
-    let body: any = {};
-    try {
-      body = await request.json();
-    } catch {
-      // optional body
-    }
+    const actingUser = adminAuth.auth.user;
 
-    const adminUser = body.adminUser || actingStaff?.fullName || "Rajesh Khanna (Super Admin)";
-    const adminEmail = body.adminEmail || actingStaff?.email || "rajesh.khanna@nextgendma.com";
+    const adminUser = actingStaff?.fullName || actingUser?.email || "Administrator";
+    const adminEmail = actingStaff?.email || actingUser?.email || "admin@nextgendma.com";
 
-    const backup = await createRealDatabaseBackup(adminUser, adminEmail);
+    const result = await createRealDatabaseBackup(adminUser, adminEmail);
+    const { backupContent, ...backup } = result;
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,
       message: `Database backup "${backup.fileName}" created and verified successfully.`,
       backup,
+      backupContent: backupContent || null,
     });
   } catch (error: any) {
     console.error("Error creating database backup:", error);

@@ -24,6 +24,7 @@ import { NotificationsTab } from "@/components/settings/notifications-tab";
 import { SecurityTab } from "@/components/settings/security-tab";
 import { DataBackupTab } from "@/components/settings/data-backup-tab";
 import { AuditLogsTab } from "@/components/settings/audit-logs-tab";
+import { useAuth } from "@/lib/auth/auth-context";
 import {
   FullSettingsPayload,
   CompanySettings,
@@ -45,10 +46,15 @@ type TabKey =
   | "audit-logs";
 
 export default function SettingsPage() {
+  const { staff, user, role, isAdmin } = useAuth();
   const [activeTab, setActiveTab] = useState<TabKey>("company");
   const [settingsData, setSettingsData] = useState<FullSettingsPayload | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const sessionDisplayName =
+    staff?.fullName || user?.user_metadata?.fullName || user?.email?.split("@")[0] || "Administrator";
+  const sessionDisplayRole = role || (isAdmin ? "Super Admin" : "Operator");
 
   const fetchSettings = useCallback(async () => {
     setIsLoading(true);
@@ -84,8 +90,6 @@ export default function SettingsPage() {
       body: JSON.stringify({
         section,
         data,
-        adminUser: "Rajesh Khanna (Super Admin)",
-        adminEmail: "rajesh.khanna@nextgendma.com",
       }),
     });
     const json = await res.json();
@@ -106,8 +110,6 @@ export default function SettingsPage() {
           action,
           category: "Security",
           details,
-          user: "Rajesh Khanna (Super Admin)",
-          userEmail: "rajesh.khanna@nextgendma.com",
         }),
       });
     } catch {
@@ -150,7 +152,9 @@ export default function SettingsPage() {
           <ShieldCheck className="w-4 h-4 text-[#078783]" />
           <div>
             <span className="text-[10px] text-gray-400 block leading-tight">Current Session:</span>
-            <span className="font-semibold text-gray-800">Rajesh Khanna (Super Admin)</span>
+            <span className="font-semibold text-gray-800">
+              {sessionDisplayName} ({sessionDisplayRole})
+            </span>
           </div>
         </div>
       </div>

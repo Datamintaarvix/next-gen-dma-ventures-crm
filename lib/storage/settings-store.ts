@@ -132,6 +132,39 @@ const DEFAULT_SECURITY_SETTINGS: SecuritySettings = {
   allowRegistration: false,
 };
 
+function assertSupabaseOrDevFallback(): void {
+  if (!isSupabaseServerConfigured()) {
+    if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_SUPABASE_URL) {
+      throw new Error("Supabase server configuration is missing for settings.");
+    }
+  }
+}
+
+const SUPABASE_MODULE_TABLES: Array<{ module: string; table: string; file: string; orderBy: string }> = [
+  { module: "Admissions Management", table: "admissions", file: "admissions.json", orderBy: "id" },
+  { module: "Attendance Sessions", table: "attendance_sessions", file: "attendance.json", orderBy: "id" },
+  { module: "Attendance Records", table: "attendance_records", file: "attendance_records.json", orderBy: "id" },
+  { module: "Batch Management", table: "batches", file: "batches.json", orderBy: "id" },
+  { module: "Counselling Management", table: "counselling_sessions", file: "counselling.json", orderBy: "id" },
+  { module: "Course Management", table: "courses", file: "courses.json", orderBy: "id" },
+  { module: "Enquiry Management", table: "enquiries", file: "enquiries.json", orderBy: "id" },
+  { module: "Follow-up Management", table: "follow_ups", file: "follow-ups.json", orderBy: "id" },
+  { module: "Payment & Installments", table: "payments", file: "payments.json", orderBy: "id" },
+  { module: "Payment Schedules", table: "installments", file: "installments.json", orderBy: "id" },
+  { module: "Leads Management", table: "leads", file: "leads.json", orderBy: "id" },
+  { module: "Notifications Center", table: "notifications", file: "notifications.json", orderBy: "id" },
+  { module: "Notification Settings", table: "notification_settings", file: "notification-settings.json", orderBy: "id" },
+  { module: "Placement Companies", table: "placement_companies", file: "placement_companies.json", orderBy: "id" },
+  { module: "Placement Jobs", table: "placement_jobs", file: "placement_jobs.json", orderBy: "id" },
+  { module: "Placement Profiles", table: "placement_profiles", file: "placement_profiles.json", orderBy: "student_id" },
+  { module: "Placement Applications", table: "placement_applications", file: "placement_applications.json", orderBy: "id" },
+  { module: "Placement Offers", table: "placement_offers", file: "placement_offers.json", orderBy: "id" },
+  { module: "Staff Management", table: "staff", file: "staff.json", orderBy: "id" },
+  { module: "Student Management", table: "students", file: "students.json", orderBy: "id" },
+  { module: "System Settings", table: "system_settings", file: "settings.json", orderBy: "id" },
+  { module: "Audit Log Trail", table: "audit_logs", file: "audit-logs.json", orderBy: "id" },
+];
+
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
   const k = 1024;
@@ -253,8 +286,17 @@ export async function readSettingsFromDisk(): Promise<SettingsStorageShape> {
       };
       return result;
     }
+
+    return {
+      company: DEFAULT_COMPANY_SETTINGS,
+      general: DEFAULT_GENERAL_SETTINGS,
+      departments: DEFAULT_DEPARTMENTS,
+      courseBatch: DEFAULT_COURSE_BATCH_CONFIG,
+      security: DEFAULT_SECURITY_SETTINGS,
+    };
   }
 
+  assertSupabaseOrDevFallback();
   return readSettingsFromDiskSync();
 }
 
@@ -281,7 +323,10 @@ export async function writeSettingsToSupabase(settings: SettingsStorageShape): P
       console.error("Error saving system settings to Supabase:", error);
       throw new Error(`Failed to save system settings to Supabase: ${error.message}`);
     }
+    return;
   }
+
+  assertSupabaseOrDevFallback();
   writeSettingsToDisk(settings);
 }
 
@@ -301,6 +346,7 @@ export async function readAuditLogsFromDisk(): Promise<AuditLogRecord[]> {
     return (data || []).map(rowToAuditLog);
   }
 
+  assertSupabaseOrDevFallback();
   ensureDirectoriesAndFiles();
   try {
     const raw = fs.readFileSync(AUDIT_LOGS_FILE, "utf-8");
@@ -340,8 +386,10 @@ export async function logAuditAction(params: {
       console.error("Error inserting audit log in Supabase:", error);
       throw new Error(`Failed to log audit action in Supabase: ${error.message}`);
     }
+    return newLog;
   }
 
+  assertSupabaseOrDevFallback();
   try {
     ensureDirectoriesAndFiles();
     let logs: AuditLogRecord[] = [];
@@ -359,7 +407,46 @@ export async function logAuditAction(params: {
   return newLog;
 }
 
-export function getDatabaseHealthAndStorage(): DatabaseHealthStats {
+export async function getDatabaseHealthAndStorage(): Promise<DatabaseHealthStats> {
+  if (isSupabaseServerConfigured()) {
+    const results = await Promise.all(
+      SUPABASE_MODULE_TABLES.map(async (item) => {
+        const { count, error } = await supabaseAdmin
+          .from(item.table)
+          .select("*", { count: "exact", head: true });
+
+        if (error) {
+          throw new Error(`Failed to inspect Supabase table ${item.table}: ${error.message}`);
+        }
+
+        const recordCount = count || 0;
+        // Approximate JSON footprint for display when querying live PostgreSQL counts
+        const estimatedBytes = recordCount * 512;
+        return {
+          module: item.module,
+          file: item.table,
+          recordCount,
+          sizeBytes: estimatedBytes,
+          sizeFormatted: formatBytes(estimatedBytes),
+        };
+      })
+    );
+
+    const totalBytes = results.reduce((sum, r) => sum + r.sizeBytes, 0);
+
+    return {
+      status: "Healthy",
+      connectionMode: "Supabase Cloud",
+      storageUsedBytes: totalBytes,
+      storageUsedFormatted: formatBytes(totalBytes),
+      totalModulesCount: results.length,
+      moduleMetrics: results,
+      lastBackupTimestamp: null,
+      totalBackupsCount: 0,
+    };
+  }
+
+  assertSupabaseOrDevFallback();
   ensureDirectoriesAndFiles();
   const dataFiles = [
     { module: "Admissions Management", file: "admissions.json" },
@@ -539,15 +626,118 @@ export async function updateSecuritySettings(
   return settings.security;
 }
 
-export async function createRealDatabaseBackup(
-  adminUser: string = "Rajesh Khanna",
-  adminEmail: string = "rajesh.khanna@nextgendma.com"
-): Promise<BackupRecord> {
-  ensureDirectoriesAndFiles();
+async function fetchAllTableRowsPaginated(
+  table: string,
+  orderBy: string
+): Promise<any[]> {
+  const pageSize = 1000;
+  const rows: any[] = [];
+  let offset = 0;
+  let expectedCount: number | null = null;
 
+  while (true) {
+    const query = supabaseAdmin
+      .from(table)
+      .select("*", offset === 0 ? { count: "exact" } : undefined)
+      .order(orderBy, { ascending: true })
+      .range(offset, offset + pageSize - 1);
+
+    const { data, error, count } = await query;
+    if (error) {
+      throw new Error(`Failed to export Supabase table ${table} (offset ${offset}): ${error.message}`);
+    }
+
+    if (offset === 0 && typeof count === "number") {
+      expectedCount = count;
+    }
+
+    if (!data || data.length === 0) {
+      break;
+    }
+
+    rows.push(...data);
+
+    if (data.length < pageSize) {
+      break;
+    }
+    offset += pageSize;
+  }
+
+  if (expectedCount !== null && rows.length !== expectedCount) {
+    throw new Error(
+      `Backup row-count verification failed for ${table}: retrieved ${rows.length} of ${expectedCount} rows.`
+    );
+  }
+
+  return rows;
+}
+
+export async function createRealDatabaseBackup(
+  adminUser: string = "Administrator",
+  adminEmail: string = "admin@nextgendma.com"
+): Promise<BackupRecord & { backupContent?: string }> {
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
   const backupId = `BKP-${timestamp}`;
   const fileName = `nextgen_crm_backup_${timestamp}.json`;
+
+  if (isSupabaseServerConfigured()) {
+    const tableResults = await Promise.all(
+      SUPABASE_MODULE_TABLES.map(async (item) => {
+        const rows = await fetchAllTableRowsPaginated(item.table, item.orderBy);
+        return { table: item.table, rows };
+      })
+    );
+
+    const backupPayload: Record<string, any> = {
+      backupId,
+      timestamp: new Date().toISOString(),
+      organization: "NEXT GEN DMA VENTURES",
+      crmVersion: "2.4.0",
+      source: "Supabase PostgreSQL",
+      createdBy: `${adminUser} (${adminEmail})`,
+      modules: {},
+    };
+
+    const moduleCounts: Record<string, number> = {};
+    let totalRecordsCount = 0;
+
+    for (const res of tableResults) {
+      backupPayload.modules[res.table] = res.rows;
+      moduleCounts[res.table] = res.rows.length;
+      totalRecordsCount += res.rows.length;
+    }
+
+    const serialized = JSON.stringify(backupPayload, null, 2);
+    const byteSize = Buffer.byteLength(serialized, "utf-8");
+    const sizeFormatted = formatBytes(byteSize);
+
+    await logAuditAction({
+      user: adminUser,
+      userEmail: adminEmail,
+      action: "DATABASE_BACKUP_CREATED",
+      category: "System",
+      details: `Live Supabase database backup generated (${fileName}) containing ${totalRecordsCount} records across ${Object.keys(moduleCounts).length} tables. Size: ${sizeFormatted}.`,
+      affectedRecordId: backupId,
+    });
+
+    return {
+      id: backupId,
+      timestamp: new Date().toISOString(),
+      fileName,
+      fileSizeBytes: byteSize,
+      fileSizeFormatted: sizeFormatted,
+      totalRecords: totalRecordsCount,
+      moduleCounts,
+      createdBy: `${adminUser} (${adminEmail})`,
+      verified: true,
+      status: "Success",
+      backupContent: serialized,
+    };
+  }
+
+  assertSupabaseOrDevFallback();
+  ensureDirectoriesAndFiles();
+
   const backupFilePath = path.join(BACKUPS_DIR, fileName);
 
   const dataFiles = [
@@ -632,6 +822,10 @@ export async function createRealDatabaseBackup(
 }
 
 export function getBackupList(): BackupRecord[] {
+  if (isSupabaseServerConfigured()) {
+    return [];
+  }
+  assertSupabaseOrDevFallback();
   ensureDirectoriesAndFiles();
   try {
     if (!fs.existsSync(BACKUPS_DIR)) return [];
@@ -682,6 +876,10 @@ export function getBackupList(): BackupRecord[] {
 }
 
 export function getBackupRawContent(fileName: string): string | null {
+  if (isSupabaseServerConfigured()) {
+    return null;
+  }
+  assertSupabaseOrDevFallback();
   ensureDirectoriesAndFiles();
   const safeName = path.basename(fileName);
   const fullPath = path.join(BACKUPS_DIR, safeName);

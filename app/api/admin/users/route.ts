@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { getAllStaff, createStaff } from "@/lib/storage/staff-store";
 import { supabaseAdmin, isSupabaseServerConfigured } from "@/lib/supabase/server";
 import { requireAdmin } from "@/lib/auth/server-auth";
 import { staffSchema, defaultPermissionsForRole } from "@/lib/validations/staff";
+import { getIndiaTodayStr } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -79,11 +81,18 @@ export async function POST(req: NextRequest) {
       department = "Admissions & Counselling",
       designation = "Academic Counsellor",
       employmentType = "Full-time",
-      joiningDate = new Date().toISOString().split("T")[0],
+      joiningDate = getIndiaTodayStr(),
       temporaryPassword,
       permissions,
       notes,
     } = body;
+
+    if (role === "Super Admin" && actingStaff?.role !== "Super Admin") {
+      return NextResponse.json(
+        { success: false, error: "Security Policy: Only a Super Admin can create a Super Admin account." },
+        { status: 403 }
+      );
+    }
 
     if (!fullName || !email) {
       return NextResponse.json(
@@ -184,6 +193,7 @@ export async function POST(req: NextRequest) {
       },
       actingStaff?.fullName || "Admin"
     );
+    revalidatePath("/");
 
     return NextResponse.json(
       {

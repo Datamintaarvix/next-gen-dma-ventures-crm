@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   getStaffById,
   getAllStaff,
@@ -82,6 +83,12 @@ export async function PUT(
 
     // Protect Super Admin STF-101
     if (target.id === "STF-101" || target.role === "Super Admin") {
+      if (actingStaff?.role !== "Super Admin") {
+        return NextResponse.json(
+          { success: false, error: "Security Policy: Only a verified Super Admin can modify the primary Super Admin account (STF-101)." },
+          { status: 403 }
+        );
+      }
       if (validatedData.role && validatedData.role !== "Super Admin") {
         return NextResponse.json(
           { success: false, error: "Security Policy: Cannot demote the primary Super Admin account (STF-101)." },
@@ -94,6 +101,19 @@ export async function PUT(
           { status: 403 }
         );
       }
+      if (validatedData.permissions !== undefined) {
+        return NextResponse.json(
+          { success: false, error: "Security Policy: Permissions of the primary Super Admin account cannot be modified or restricted." },
+          { status: 403 }
+        );
+      }
+    }
+
+    if (validatedData.role === "Super Admin" && actingStaff?.role !== "Super Admin") {
+      return NextResponse.json(
+        { success: false, error: "Security Policy: Only a Super Admin can assign the Super Admin role." },
+        { status: 403 }
+      );
     }
 
     // Check last remaining active admin protection
@@ -131,36 +151,45 @@ export async function PUT(
 
     // Sync Supabase Auth metadata if role or status changed
     if (isSupabaseServerConfigured()) {
-      try {
-        const { data: userLookup } = await supabaseAdmin.auth.admin.listUsers();
-        const authUser = userLookup?.users?.find(
-          (u) => u.email?.toLowerCase() === target.email.toLowerCase()
-        );
+      const { data: userLookup, error: listErr } = await supabaseAdmin.auth.admin.listUsers({
+        perPage: 1000,
+      });
+      if (listErr) {
+        throw new Error(`Failed to query Supabase Auth user for sync: ${listErr.message}`);
+      }
+      const authUser = userLookup?.users?.find(
+        (u) => u.email?.toLowerCase() === target.email.toLowerCase()
+      );
 
-        if (authUser) {
-          const updates: any = {};
-          if (validatedData.role || validatedData.fullName) {
-            updates.user_metadata = {
-              ...(authUser.user_metadata || {}),
-              fullName: updated.fullName,
-              role: updated.role,
-            };
-          }
-          if (validatedData.employmentStatus === "Inactive") {
-            // Ban for 100 years if inactive to prevent token refresh
-            updates.ban_duration = "876000h";
-          } else if (validatedData.employmentStatus === "Active" && authUser.banned_until) {
-            updates.ban_duration = "none";
-          }
+      if (authUser) {
+        const updates: any = {};
+        if (validatedData.role || validatedData.fullName) {
+          updates.user_metadata = {
+            ...(authUser.user_metadata || {}),
+            fullName: updated.fullName,
+            role: updated.role,
+          };
+        }
+        if (validatedData.employmentStatus === "Inactive") {
+          // Ban for 100 years if inactive to prevent token refresh
+          updates.ban_duration = "876000h";
+        } else if (validatedData.employmentStatus === "Active" && authUser.banned_until) {
+          updates.ban_duration = "none";
+        }
 
-          if (Object.keys(updates).length > 0) {
-            await supabaseAdmin.auth.admin.updateUserById(authUser.id, updates);
+        if (Object.keys(updates).length > 0) {
+          const { error: authSyncErr } = await supabaseAdmin.auth.admin.updateUserById(
+            authUser.id,
+            updates
+          );
+          if (authSyncErr) {
+            throw new Error(`Staff updated, but Supabase Auth sync failed: ${authSyncErr.message}`);
           }
         }
-      } catch (authSyncErr) {
-        console.warn("Failed to sync auth user metadata:", authSyncErr);
       }
     }
+
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,
@@ -220,17 +249,77 @@ export async function DELETE(
       }
     }
 
+    let bannedAuthUserId: string | null = null;
+    let wasPreviouslyBanned = false;
+
+    if (isSupabaseServerConfigured()) {
+      const { data: userLookup, error: listErr } = await supabaseAdmin.auth.admin.listUsers({
+        perPage: 1000,
+      });
+      if (listErr) {
+        return NextResponse.json(
+          { success: false, error: `Failed to query Supabase Auth account: ${listErr.message}` },
+          { status: 500 }
+        );
+      }
+      const authUser = userLookup?.users?.find(
+        (u) => u.email?.toLowerCase() === target.email.toLowerCase()
+      );
+      if (authUser) {
+        wasPreviouslyBanned = Boolean(authUser.banned_until);
+        const { error: banErr } = await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
+          ban_duration: "876000h",
+        });
+        if (banErr) {
+          return NextResponse.json(
+            { success: false, error: `Failed to suspend Supabase Auth credentials: ${banErr.message}` },
+            { status: 500 }
+          );
+        }
+        bannedAuthUserId = authUser.id;
+      }
+    }
+
     const success = await deleteStaff(params.id, actingStaff?.fullName || "Admin");
     if (!success) {
+      let rollbackFailed = false;
+      if (bannedAuthUserId && !wasPreviouslyBanned) {
+        const { error: rollbackErr } = await supabaseAdmin.auth.admin.updateUserById(
+          bannedAuthUserId,
+          { ban_duration: "none" }
+        );
+        if (rollbackErr) {
+          rollbackFailed = true;
+          console.error(
+            `Auth suspension rollback failed for staff ${params.id} (Auth user ${bannedAuthUserId}):`,
+            rollbackErr.message
+          );
+        }
+      }
+      if (rollbackFailed) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "Failed to deactivate account, and Auth suspension rollback failed; Auth access may remain suspended.",
+          },
+          { status: 500 }
+        );
+      }
       return NextResponse.json(
         { success: false, error: "Failed to deactivate account." },
         { status: 500 }
       );
     }
 
+    revalidatePath("/");
+
     return NextResponse.json({
       success: true,
-      message: `Staff account ${target.fullName} (${target.id}) deactivated.`,
+      authSuspended: Boolean(bannedAuthUserId),
+      message: bannedAuthUserId
+        ? `Staff account ${target.fullName} (${target.id}) deactivated and Auth access suspended.`
+        : `Staff account ${target.fullName} (${target.id}) deactivated (no linked Auth account found).`,
     });
   } catch (err: any) {
     console.error(`DELETE /api/admin/users/${params.id} error:`, err);

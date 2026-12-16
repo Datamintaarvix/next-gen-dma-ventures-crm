@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   getStaffById,
   getAllStaff,
@@ -8,6 +9,7 @@ import {
 } from "@/lib/storage/staff-store";
 import { staffSchema } from "@/lib/validations/staff";
 import { requireAdmin, requireAuth } from "@/lib/auth/server-auth";
+import { supabaseAdmin, isSupabaseServerConfigured } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
@@ -65,6 +67,12 @@ export async function PUT(
 
     // Protect Super Admin STF-101
     if (target.id === "STF-101" || target.role === "Super Admin") {
+      if (actingStaff?.role !== "Super Admin") {
+        return NextResponse.json(
+          { success: false, error: "Security Policy: Only a verified Super Admin can modify the primary Super Admin account (STF-101)." },
+          { status: 403 }
+        );
+      }
       if (validatedData.role && validatedData.role !== "Super Admin") {
         return NextResponse.json(
           { success: false, error: "Security Policy: Cannot demote the primary Super Admin account (STF-101)." },
@@ -77,6 +85,19 @@ export async function PUT(
           { status: 403 }
         );
       }
+      if (validatedData.permissions !== undefined) {
+        return NextResponse.json(
+          { success: false, error: "Security Policy: Permissions of the primary Super Admin account cannot be modified or restricted." },
+          { status: 403 }
+        );
+      }
+    }
+
+    if (validatedData.role === "Super Admin" && actingStaff?.role !== "Super Admin") {
+      return NextResponse.json(
+        { success: false, error: "Security Policy: Only a Super Admin can assign the Super Admin role." },
+        { status: 403 }
+      );
     }
 
     // Check last remaining active admin protection
@@ -108,6 +129,7 @@ export async function PUT(
       validatedData,
       actingStaff?.fullName || "Admin"
     );
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,
@@ -172,17 +194,77 @@ export async function DELETE(
       }
     }
 
+    let bannedAuthUserId: string | null = null;
+    let wasPreviouslyBanned = false;
+
+    if (isSupabaseServerConfigured()) {
+      const { data: userLookup, error: listErr } = await supabaseAdmin.auth.admin.listUsers({
+        perPage: 1000,
+      });
+      if (listErr) {
+        return NextResponse.json(
+          { success: false, error: `Failed to query Supabase Auth account: ${listErr.message}` },
+          { status: 500 }
+        );
+      }
+      const authUser = userLookup?.users?.find(
+        (u) => u.email?.toLowerCase() === target.email.toLowerCase()
+      );
+      if (authUser) {
+        wasPreviouslyBanned = Boolean(authUser.banned_until);
+        const { error: banErr } = await supabaseAdmin.auth.admin.updateUserById(authUser.id, {
+          ban_duration: "876000h",
+        });
+        if (banErr) {
+          return NextResponse.json(
+            { success: false, error: `Failed to suspend Supabase Auth credentials: ${banErr.message}` },
+            { status: 500 }
+          );
+        }
+        bannedAuthUserId = authUser.id;
+      }
+    }
+
     const success = await deleteStaff(params.id, actingStaff?.fullName || "Admin");
     if (!success) {
+      let rollbackFailed = false;
+      if (bannedAuthUserId && !wasPreviouslyBanned) {
+        const { error: rollbackErr } = await supabaseAdmin.auth.admin.updateUserById(
+          bannedAuthUserId,
+          { ban_duration: "none" }
+        );
+        if (rollbackErr) {
+          rollbackFailed = true;
+          console.error(
+            `Auth suspension rollback failed for staff ${params.id} (Auth user ${bannedAuthUserId}):`,
+            rollbackErr.message
+          );
+        }
+      }
+      if (rollbackFailed) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "Staff member not found during deactivation, and Auth suspension rollback failed; Auth access may remain suspended.",
+          },
+          { status: 500 }
+        );
+      }
       return NextResponse.json(
         { success: false, error: "Staff member not found" },
         { status: 404 }
       );
     }
 
+    revalidatePath("/");
+
     return NextResponse.json({
       success: true,
-      message: "Staff member deactivated successfully",
+      authSuspended: Boolean(bannedAuthUserId),
+      message: bannedAuthUserId
+        ? "Staff member deactivated and Auth access suspended."
+        : "Staff member deactivated (no linked Auth account found).",
     });
   } catch (err: any) {
     console.error(`DELETE /api/staff/${params.id} error:`, err);

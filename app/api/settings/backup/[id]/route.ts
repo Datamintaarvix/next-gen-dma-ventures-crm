@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getBackupRawContent } from "@/lib/storage/settings-store";
+import { requireAdmin } from "@/lib/auth/server-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -8,6 +9,9 @@ export async function GET(
   { params }: { params: { id: string } }
 ) {
   try {
+    const adminAuth = await requireAdmin(request);
+    if (adminAuth instanceof NextResponse) return adminAuth;
+
     const backupId = params.id;
     // backupId might be "BKP-..." or a file name
     const fileName = backupId.endsWith(".json")

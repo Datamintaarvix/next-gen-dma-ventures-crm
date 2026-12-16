@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readAuditLogsFromDisk } from "@/lib/storage/settings-store";
+import { requireAdmin } from "@/lib/auth/server-auth";
+import { getIndiaTodayStr } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +13,9 @@ function escapeCsv(value: any): string {
 
 export async function GET(request: NextRequest) {
   try {
+    const adminAuth = await requireAdmin(request);
+    if (adminAuth instanceof NextResponse) return adminAuth;
+
     const logs = await readAuditLogsFromDisk();
 
     const lines: string[] = [];
@@ -37,7 +42,7 @@ export async function GET(request: NextRequest) {
     });
 
     const csvContent = lines.join("\n");
-    const filename = `nextgen-crm-audit-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+    const filename = `nextgen-crm-audit-logs-${getIndiaTodayStr()}.csv`;
 
     return new NextResponse(csvContent, {
       status: 200,

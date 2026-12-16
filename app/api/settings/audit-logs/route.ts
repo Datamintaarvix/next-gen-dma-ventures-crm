@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { readAuditLogsFromDisk, logAuditAction } from "@/lib/storage/settings-store";
 import { AuditCategory } from "@/lib/validations/settings";
-import { requireAdmin, requireAuth } from "@/lib/auth/server-auth";
+import { requireAdmin } from "@/lib/auth/server-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -13,8 +14,10 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const search = searchParams.get("search")?.toLowerCase().trim() || "";
     const category = searchParams.get("category") as AuditCategory | null;
-    const page = parseInt(searchParams.get("page") || "1", 10);
-    const limit = parseInt(searchParams.get("limit") || "15", 10);
+    const rawPage = parseInt(searchParams.get("page") || "1", 10);
+    const rawLimit = parseInt(searchParams.get("limit") || "15", 10);
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 15;
 
     let logs = await readAuditLogsFromDisk();
 
@@ -58,8 +61,13 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const adminAuth = await requireAdmin(request);
+    if (adminAuth instanceof NextResponse) return adminAuth;
+
+    const actingStaff = adminAuth.auth.staff;
+    const actingUser = adminAuth.auth.user;
     const body = await request.json();
-    const { user, userEmail, action, category, details, affectedRecordId } = body;
+    const { action, category, details, affectedRecordId } = body;
 
     if (!action || !details) {
       return NextResponse.json(
@@ -69,13 +77,14 @@ export async function POST(request: NextRequest) {
     }
 
     const newLog = await logAuditAction({
-      user: user || "Rajesh Khanna (Super Admin)",
-      userEmail: userEmail || "rajesh.khanna@nextgendma.com",
+      user: actingStaff?.fullName || actingUser?.email || "Administrator",
+      userEmail: actingStaff?.email || actingUser?.email || "admin@nextgendma.com",
       action,
       category: category || "System",
       details,
       affectedRecordId,
     });
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,

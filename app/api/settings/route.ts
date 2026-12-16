@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   readSettingsFromDisk,
   getDatabaseHealthAndStorage,
@@ -18,7 +19,7 @@ export async function GET(request: NextRequest) {
     if (adminAuth instanceof NextResponse) return adminAuth;
 
     const settings = await readSettingsFromDisk();
-    const databaseHealth = getDatabaseHealthAndStorage();
+    const databaseHealth = await getDatabaseHealthAndStorage();
 
     return NextResponse.json({
       success: true,
@@ -42,13 +43,11 @@ export async function PUT(request: NextRequest) {
     if (adminAuth instanceof NextResponse) return adminAuth;
 
     const actingStaff = adminAuth.auth.staff;
+    const actingUser = adminAuth.auth.user;
     const body = await request.json();
-    const {
-      section,
-      data,
-      adminUser = actingStaff?.fullName || "Rajesh Khanna (Super Admin)",
-      adminEmail = actingStaff?.email || "rajesh.khanna@nextgendma.com",
-    } = body;
+    const { section, data } = body;
+    const adminUser = actingStaff?.fullName || actingUser?.email || "Administrator";
+    const adminEmail = actingStaff?.email || actingUser?.email || "admin@nextgendma.com";
 
     if (!section || !data) {
       return NextResponse.json(
@@ -86,7 +85,8 @@ export async function PUT(request: NextRequest) {
     }
 
     const fullSettings = await readSettingsFromDisk();
-    const databaseHealth = getDatabaseHealthAndStorage();
+    const databaseHealth = await getDatabaseHealthAndStorage();
+    revalidatePath("/");
 
     return NextResponse.json({
       success: true,
