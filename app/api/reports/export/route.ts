@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getFullAnalyticsData } from "@/lib/storage/reports-store";
 import { ReportPeriod } from "@/lib/validations/report";
+import { requireModulePermission } from "@/lib/auth/server-auth";
+import { getIndiaTodayStr } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +13,9 @@ function escapeCsv(value: any): string {
 }
 
 export async function GET(request: NextRequest) {
+  const authResult = await requireModulePermission(request, "reports", "export");
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
     const { searchParams } = new URL(request.url);
     const period = (searchParams.get("period") as ReportPeriod) || "all";
@@ -29,7 +34,7 @@ export async function GET(request: NextRequest) {
 
     // Header Info
     lines.push(`"NEXT GEN DMA VENTURES - INSTITUTIONAL ANALYTICS & EXECUTIVE REPORT"`);
-    lines.push(`"Generated On:","${new Date().toLocaleString()}"`);
+    lines.push(`"Generated On:","${new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST"`);
     lines.push(`"Reporting Period:","${data.dateRangeDisplay}"`);
     lines.push("");
 
@@ -152,7 +157,7 @@ export async function GET(request: NextRequest) {
     });
 
     const csvContent = lines.join("\n");
-    const filename = `nextgen-crm-report-${period}-${new Date().toISOString().slice(0, 10)}.csv`;
+    const filename = `nextgen-crm-report-${period}-${getIndiaTodayStr()}.csv`;
 
     return new NextResponse(csvContent, {
       status: 200,

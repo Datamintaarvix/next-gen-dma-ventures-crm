@@ -87,10 +87,19 @@ export default async function DashboardPage() {
   const totalRevenue = payments.reduce((acc, p) => acc + (p.amount || 0), 0);
   const activeBatches = batches.filter((b) => b.status === "Active" || b.status === "Upcoming").length;
 
-  const totalOffers = placements.offers.filter(
-    (o) => o.status === "Accepted" || o.status === "Offer Extended"
+  const uniquePlacementProfiles = Array.from(
+    new Map(placements.profiles.map((p) => [p.studentId, p])).values()
+  );
+  const eligiblePlacementProfiles = uniquePlacementProfiles.filter(
+    (p) => p.placementEligibility === "Eligible" || p.placementEligibility === "Placed"
+  );
+  const placedStudentsCount = eligiblePlacementProfiles.filter(
+    (p) => p.placementStatus === "Placed"
   ).length;
-  const placementRate = activeStudents > 0 ? Math.round((totalOffers / activeStudents) * 100) : 0;
+  const placementRate =
+    eligiblePlacementProfiles.length > 0
+      ? Math.round((placedStudentsCount / eligiblePlacementProfiles.length) * 100)
+      : 0;
 
   const studentsWithAtt = students.filter((s) => typeof s.attendancePercentage === "number");
   const avgAttendance = studentsWithAtt.length > 0
@@ -162,8 +171,11 @@ export default async function DashboardPage() {
     },
     {
       title: "Placement Success Rate",
-      value: activeStudents > 0 ? `${placementRate}%` : "No data",
-      subtext: activeStudents > 0 ? `${totalOffers} offers from partner firms` : "No placement drives yet",
+      value: eligiblePlacementProfiles.length > 0 ? `${placementRate}%` : "No data",
+      subtext:
+        eligiblePlacementProfiles.length > 0
+          ? `${placedStudentsCount} placed of ${eligiblePlacementProfiles.length} eligible`
+          : "No placement drives yet",
       icon: Briefcase,
       href: "/placements",
       bgColor: "bg-emerald-50",

@@ -23,11 +23,27 @@ import { getCounsellingSessions } from "@/lib/storage/counselling-store";
 import { readPlacementsFromDisk } from "@/lib/storage/placements-store";
 import { getAllStaff } from "@/lib/storage/staff-store";
 import { readAttendanceFromDisk } from "@/lib/storage/attendance-store";
+import { getIndiaTodayStr } from "@/lib/utils";
+
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
 function parseDate(dateStr?: string | null): Date | null {
   if (!dateStr) return null;
-  const d = new Date(dateStr);
+  const trimmed = dateStr.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const d = new Date(`${trimmed}T00:00:00+05:30`);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const d = new Date(trimmed);
   return isNaN(d.getTime()) ? null : d;
+}
+
+function istStartMs(year: number, month1To12: number, day: number): number {
+  return Date.UTC(year, month1To12 - 1, day, 0, 0, 0, 0) - IST_OFFSET_MS;
+}
+
+function istEndMs(year: number, month1To12: number, day: number): number {
+  return Date.UTC(year, month1To12 - 1, day, 23, 59, 59, 999) - IST_OFFSET_MS;
 }
 
 function formatDateToMonthYear(d: Date): string {
@@ -35,7 +51,8 @@ function formatDateToMonthYear(d: Date): string {
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
   ];
-  return `${months[d.getMonth()]} ${d.getFullYear()}`;
+  const istDate = new Date(d.getTime() + IST_OFFSET_MS);
+  return `${months[istDate.getUTCMonth()]} ${istDate.getUTCFullYear()}`;
 }
 
 export function isDateInPeriod(
@@ -46,66 +63,53 @@ export function isDateInPeriod(
 ): boolean {
   if (period === "all") return true;
   const d = parseDate(dateStr);
-  if (!d) return true;
+  if (!d) return false;
+  const ts = d.getTime();
 
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth();
-  const currentDate = now.getDate();
-
-  const todayStart = new Date(currentYear, currentMonth, currentDate, 0, 0, 0, 0);
-  const todayEnd = new Date(currentYear, currentMonth, currentDate, 23, 59, 59, 999);
+  const [currentYear, currentMonth, currentDate] = getIndiaTodayStr().split("-").map(Number);
 
   if (period === "today") {
-    return d >= todayStart && d <= todayEnd;
+    return ts >= istStartMs(currentYear, currentMonth, currentDate) &&
+      ts <= istEndMs(currentYear, currentMonth, currentDate);
   }
 
   if (period === "this-week") {
-    const day = now.getDay();
-    const diff = currentDate - day + (day === 0 ? -6 : 1);
-    const monday = new Date(currentYear, currentMonth, diff, 0, 0, 0, 0);
-    return d >= monday;
+    const day = new Date(Date.UTC(currentYear, currentMonth - 1, currentDate)).getUTCDay();
+    const mondayDay = currentDate - day + (day === 0 ? -6 : 1);
+    return ts >= istStartMs(currentYear, currentMonth, mondayDay);
   }
 
   if (period === "this-month") {
-    const startOfMonth = new Date(currentYear, currentMonth, 1, 0, 0, 0, 0);
-    return d >= startOfMonth;
+    return ts >= istStartMs(currentYear, currentMonth, 1);
   }
 
   if (period === "last-month") {
-    const startOfLastMonth = new Date(currentYear, currentMonth - 1, 1, 0, 0, 0, 0);
-    const endOfLastMonth = new Date(currentYear, currentMonth, 0, 23, 59, 59, 999);
-    return d >= startOfLastMonth && d <= endOfLastMonth;
+    return ts >= istStartMs(currentYear, currentMonth - 1, 1) &&
+      ts <= istEndMs(currentYear, currentMonth, 0);
   }
 
   if (period === "this-quarter") {
-    const currentQuarter = Math.floor(currentMonth / 3);
-    const startOfQuarter = new Date(currentYear, currentQuarter * 3, 1, 0, 0, 0, 0);
-    return d >= startOfQuarter;
+    const quarterStartMonth = Math.floor((currentMonth - 1) / 3) * 3 + 1;
+    return ts >= istStartMs(currentYear, quarterStartMonth, 1);
   }
 
   if (period === "this-year") {
-    const startOfYear = new Date(currentYear, 0, 1, 0, 0, 0, 0);
-    return d >= startOfYear;
+    return ts >= istStartMs(currentYear, 1, 1);
   }
 
   if (period === "custom") {
     if (customStart && customEnd) {
-      const s = new Date(customStart);
-      s.setHours(0, 0, 0, 0);
-      const e = new Date(customEnd);
-      e.setHours(23, 59, 59, 999);
-      return d >= s && d <= e;
+      const s = new Date(`${customStart}T00:00:00+05:30`).getTime();
+      const e = new Date(`${customEnd}T23:59:59.999+05:30`).getTime();
+      return ts >= s && ts <= e;
     }
     if (customStart) {
-      const s = new Date(customStart);
-      s.setHours(0, 0, 0, 0);
-      return d >= s;
+      const s = new Date(`${customStart}T00:00:00+05:30`).getTime();
+      return ts >= s;
     }
     if (customEnd) {
-      const e = new Date(customEnd);
-      e.setHours(23, 59, 59, 999);
-      return d <= e;
+      const e = new Date(`${customEnd}T23:59:59.999+05:30`).getTime();
+      return ts <= e;
     }
   }
 
@@ -117,6 +121,9 @@ function getPeriodDisplay(
   startDate?: string,
   endDate?: string
 ): string {
+  const [istYear, istMonth] = getIndiaTodayStr().split("-").map(Number);
+  const currentQuarter = Math.floor((istMonth - 1) / 3) + 1;
+
   switch (period) {
     case "today":
       return "Today";
@@ -127,9 +134,9 @@ function getPeriodDisplay(
     case "last-month":
       return "Last Month";
     case "this-quarter":
-      return "This Quarter (Q4)";
+      return `This Quarter (Q${currentQuarter})`;
     case "this-year":
-      return "This Year (2026)";
+      return `This Year (${istYear})`;
     case "custom":
       return startDate && endDate
         ? `${startDate} to ${endDate}`
@@ -225,14 +232,24 @@ export async function getFullAnalyticsData(
     (b) => b.status === "Active" || b.status === "Upcoming"
   ).length;
 
-  // Placement rate
-  const eligibleStudents = students.filter(
-    (s) => s.status === "Active" || s.status === "Completed"
-  ).length;
-  const placedOffers = placementsData.offers.filter(
-    (o) => o.status === "Accepted" || o.status === "Offer Extended"
+  // Placement rate (Option A: distinct Placed students / distinct Eligible + Placed students)
+  const uniquePlacementProfiles = Array.from(
+    new Map(
+      placementsData.profiles
+        .filter((p) =>
+          course && p.courseName
+            ? p.courseName.toLowerCase().includes(course.toLowerCase())
+            : true
+        )
+        .map((p) => [p.studentId, p])
+    ).values()
   );
-  const totalPlacedCount = placedOffers.length;
+  const eligibleStudents = uniquePlacementProfiles.filter(
+    (p) => p.placementEligibility === "Eligible" || p.placementEligibility === "Placed"
+  ).length;
+  const totalPlacedCount = uniquePlacementProfiles.filter(
+    (p) => p.placementStatus === "Placed"
+  ).length;
   const placementSuccessRate = eligibleStudents > 0
     ? Math.round((totalPlacedCount / eligibleStudents) * 100)
     : 0;
@@ -660,26 +677,26 @@ export async function getFullAnalyticsData(
         : 0,
   };
 
-  // Staff Performance aggregation
+  // Staff Performance aggregation (period-filtered)
   const staffPerformance: StaffPerformanceReportItem[] = staffList.map((st) => {
-    const leadsHandled = leads.filter(
+    const leadsHandled = filteredLeads.filter(
       (l) => l.assignedCounselor === st.fullName
     ).length;
-    const leadsConverted = leads.filter(
+    const leadsConverted = filteredLeads.filter(
       (l) =>
         l.assignedCounselor === st.fullName &&
         l.status === "Converted"
     ).length;
-    const counsellingSess = counsellingSessions.filter(
+    const counsellingSess = filteredCounselling.filter(
       (c) => c.assignedCounsellor === st.fullName
     ).length;
-    const followUpsDone = followUps.filter(
+    const followUpsDone = filteredFollowUps.filter(
       (f) => f.assignedCounsellor === st.fullName && f.status === "Completed"
     ).length;
-    const admissionsClosed = admissions.filter(
+    const admissionsClosed = filteredAdmissions.filter(
       (a) => a.counsellor === st.fullName
     ).length;
-    const revenueGen = admissions
+    const revenueGen = filteredAdmissions
       .filter((a) => a.counsellor === st.fullName)
       .reduce((acc, a) => acc + (a.paidAmount || 0), 0);
 

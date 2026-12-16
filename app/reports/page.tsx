@@ -26,6 +26,7 @@ import { CounsellingPlacementTab } from "@/components/reports/counselling-placem
 import { StaffPerformanceTab } from "@/components/reports/staff-performance-tab";
 import { PrintableReportModal } from "@/components/reports/printable-report-modal";
 import { FullAnalyticsPayload, ReportPeriod } from "@/lib/validations/report";
+import { getIndiaTodayStr } from "@/lib/utils";
 
 type TabKey =
   | "leads"
@@ -36,9 +37,10 @@ type TabKey =
   | "staff";
 
 export default function ReportsPage() {
+  const todayIst = getIndiaTodayStr();
   const [period, setPeriod] = useState<ReportPeriod>("all");
-  const [startDate, setStartDate] = useState<string>("2026-09-01");
-  const [endDate, setEndDate] = useState<string>("2026-11-30");
+  const [startDate, setStartDate] = useState<string>(`${todayIst.slice(0, 7)}-01`);
+  const [endDate, setEndDate] = useState<string>(todayIst);
   const [activeTab, setActiveTab] = useState<TabKey>("leads");
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +59,9 @@ export default function ReportsPage() {
         if (endDate) params.set("endDate", endDate);
       }
 
-      const res = await fetch(`/api/reports/analytics?${params.toString()}`);
+      const res = await fetch(`/api/reports/analytics?${params.toString()}`, {
+        cache: "no-store",
+      });
       if (!res.ok) {
         throw new Error(`Failed to load analytics: ${res.statusText}`);
       }
